@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "xenoblade-2-unburger",
+  "title": "Xenoblade 2",
+  "tags": ["switch", "switch2", "xenoblade", "jrpg"],
+  "summary": {
+    "pl": "Pełne ponowne tłumaczenie na angielski z japońskiego oryginału wraz z dodatkiem (Switch 1 i Switch 2).",
+    "en": "Complete Japanese-to-English retranslation including the expansion (Switch 1 & Switch 2)."
+  },
+  "description": {
+    "pl": "Switch 1: wybierz język japoński przy starcie (X, potem A); zachowuje ewentualny dodatek wideo w romfs/stream/movie/. Switch 2: ustaw język gry na japoński w emulatorze.",
+    "en": "Switch 1: select Japanese at launch (X then A); preserves any installed ending video add-on in romfs/stream/movie/. Switch 2: set game language to Japanese in emulator settings."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Xenoblade-2-Unburger",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "switch-1",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch",
+      "label": {
+        "pl": "Nintendo Switch 1 (US v2.1.0+)",
+        "en": "Nintendo Switch 1 (US v2.1.0+)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "*-SW1-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "Xenoblade 2 Unburger",
+        "title_ids": [
+          { "id": "0100E95004038000", "region": "US/EU Switch 1", "default": true }
+        ],
+        "supported_game_versions": ["2.1.0"]
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    },
+    {
+      "id": "switch-2",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch2",
+      "label": {
+        "pl": "Nintendo Switch 2 Edition (v3.0.1)",
+        "en": "Nintendo Switch 2 Edition (v3.0.1)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "*-SW2-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "Xenoblade 2 Unburger SW2",
+        "title_ids": [
+          { "id": "0400E95004038001", "region": "Switch 2 Edition", "default": true },
+          { "id": "0100E95004038000", "region": "Switch 1 Base ID" }
+        ],
+        "supported_game_versions": ["3.0.1"]
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    }
+  ]
+}

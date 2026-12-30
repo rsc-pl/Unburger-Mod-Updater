@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "nier-automata-unburger",
+  "title": "NieR:Automata",
+  "tags": ["pc", "switch", "action-rpg", "nier"],
+  "summary": {
+    "pl": "Ponowne angielskie tłumaczenie i przywrócenie japońskiego skryptu (PC oraz Nintendo Switch v1.0.2).",
+    "en": "English retranslation and Japanese script restoration for PC and Nintendo Switch (v1.0.2)."
+  },
+  "description": {
+    "pl": "PC: dodaje luźne pliki do folderu data/ (nie nadpisuje oryginalnych CPK — najpierw weryfikuje NieRAutomata.exe i folder data/). Switch: wymaga aktualizacji 1.0.2, zawiera kompaktowe data300.cpk i łatkę ExeFS. Zalecane japońskie głosy.",
+    "en": "PC: drops loose override files into data/ without overwriting original CPKs (verifies NieRAutomata.exe and data/ first). Switch: targets update 1.0.2 with compact data300.cpk and ExeFS IPS patch. Japanese voices recommended."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Nier-Automata-Unburger-Patch",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "pc-dropin",
+      "target_kind": "pc_dir",
+      "platform_badge": "pc",
+      "label": {
+        "pl": "PC (Drop-in do data/ — Windows / Linux / Android)",
+        "en": "PC (Loose data/ drop-in — Windows / Linux / Android)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "Nier-Automata-Unburger-PC-*.zip"
+      },
+      "pc_meta": {
+        "steam_app_ids": [524220],
+        "marker_files": ["NieRAutomata.exe", "data"]
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": true
+      },
+      "pipeline": [
+        {
+          "step": "preflight_check",
+          "require_files": ["NieRAutomata.exe", "data"]
+        },
+        {
+          "step": "extract_to_staging"
+        },
+        {
+          "step": "copy_tree"
+        }
+      ]
+    },
+    {
+      "id": "switch-yorha",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch",
+      "label": {
+        "pl": "Nintendo Switch (v1.0.2)",
+        "en": "Nintendo Switch (v1.0.2)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "Nier-Automata-Unburger-Switch-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "Nier Automata Unburger",
+        "title_ids": [
+          { "id": "010056B015FE8000", "region": "The End of YoRHa (v1.0.2)", "default": true }
+        ],
+        "supported_game_versions": ["1.0.2"]
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": false
+      },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    }
+  ]
+}

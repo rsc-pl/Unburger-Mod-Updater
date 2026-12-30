@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "id": "mary-skelter-finale-unburger",
+  "title": "Mary Skelter Finale",
+  "tags": ["pc", "switch", "drpg", "mary-skelter"],
+  "summary": {
+    "pl": "Ponowne angielskie tłumaczenie, poprawki grafik i przywrócenie japońskich nazw dla Mary Skelter Finale na PC (Steam) i Switch.",
+    "en": "English re-translation, restored graphics, and terminology fixes for Mary Skelter Finale on PC (Steam) and Nintendo Switch."
+  },
+  "description": {
+    "pl": "PC (Steam): uruchamia oficjalny natywny patcher z archiwum (Windows i Linux), z opcjonalnym usunięciem angielskiego dubbingu i kopią zapasową. Switch: standardowy mod LayeredFS + ExeFS.",
+    "en": "PC (Steam): runs the bundled native patcher (Windows & Linux) with optional English dub removal and original backup. Switch: standard LayeredFS + ExeFS mod."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Mary-Skelter-Unburger",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "pc-steam",
+      "target_kind": "pc_dir",
+      "platform_badge": "pc",
+      "label": {
+        "pl": "PC Steam (patcher Windows / Linux)",
+        "en": "PC Steam (Windows / Linux patcher)"
+      },
+      "supported_hosts": ["windows", "linux"],
+      "asset_selector": {
+        "any": "Mary-Skelter-2-Finale-UNBURGER-PC-*.zip"
+      },
+      "pc_meta": {
+        "steam_app_ids": [2357400],
+        "marker_files": []
+      },
+      "android_notes": {
+        "mode": "download_and_droiddeck",
+        "droiddeck_hint": true
+      },
+      "cli_options": [
+        {
+          "id": "remove_english_dub",
+          "label": {
+            "pl": "Usuń nieużywany angielski dubbing (zalecane, oszczędza miejsce)",
+            "en": "Remove unused English voice assets (recommended, saves disk space)"
+          },
+          "description": {
+            "pl": "Odznacz, jeśli chcesz zachować angielskie pliki audio (--keep-english-assets).",
+            "en": "Uncheck to keep English voice files (--keep-english-assets)."
+          },
+          "default_enabled": true,
+          "args_when_enabled": [],
+          "args_when_disabled": ["--keep-english-assets"]
+        },
+        {
+          "id": "backup_originals",
+          "label": {
+            "pl": "Zachowaj trwałą kopię zapasową oryginalnych plików (--backup-originals)",
+            "en": "Keep persistent backup of original patched files (--backup-originals)"
+          },
+          "default_enabled": false,
+          "args_when_enabled": ["--backup-originals"],
+          "args_when_disabled": []
+        }
+      ],
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        {
+          "step": "run_external_patcher",
+          "executable": {
+            "windows-x64": "MarySkelterUnburger.exe",
+            "linux-x64": "MarySkelterUnburger"
+          },
+          "args": [
+            "install",
+            "--finale",
+            "{target_dir}",
+            "--assets",
+            "{staging_dir}/mary-skelter.unburger-assets"
+          ],
+          "cwd": "{staging_dir}",
+          "allow_wine_fallback": true,
+          "timeout_secs": 1800
+        }
+      ]
+    },
+    {
+      "id": "switch-finale",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch",
+      "label": {
+        "pl": "Nintendo Switch (Emulator / Atmosphere)",
+        "en": "Nintendo Switch (Emulator / Atmosphere)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "fallback_older_releases": true,
+      "asset_selector": {
+        "any": "Mary-Skelter-2-Finale-UNBURGER-Switch-Eden-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "Mary-Skelter-Finale-UNBURGER",
+        "title_ids": [
+          { "id": "0100530014438000", "region": "Western Switch", "default": true }
+        ],
+        "supported_game_versions": []
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": false
+      },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        {
+          "step": "switch_layeredfs_install",
+          "source_subdir": "Mary-Skelter-Finale-UNBURGER*"
+        }
+      ]
+    }
+  ]
+}

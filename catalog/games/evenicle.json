@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "evenicle-unburger",
+  "title": "Evenicle",
+  "tags": ["pc", "jrpg", "alicesoft"],
+  "summary": {
+    "pl": "Częściowe ponowne tłumaczenie i delokalizacja wersji PC (Evenicle 1.04).",
+    "en": "Partial English re-translation and delocalization mod for the MangaGamer PC release (Evenicle 1.04)."
+  },
+  "description": {
+    "pl": "Podmienia Evenicle.ain, Evenicle.ex, EvenicleCG2.afa oraz Version.txt w folderze gry (z automatyczną kopią zapasową).",
+    "en": "Replaces Evenicle.ain, Evenicle.ex, EvenicleCG2.afa, and Version.txt in the game directory with automatic backup."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Evenicle-Unburger",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "pc-main",
+      "target_kind": "pc_dir",
+      "platform_badge": "pc",
+      "label": {
+        "pl": "PC 1.04 (Drop-in — Windows / Linux / Android)",
+        "en": "PC 1.04 (Drop-in — Windows / Linux / Android)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "Evenicle-Unburger-*.zip"
+      },
+      "pc_meta": {
+        "steam_app_ids": [955560],
+        "marker_files": ["Evenicle.ain", "Evenicle.ex"]
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": true
+      },
+      "pipeline": [
+        {
+          "step": "preflight_check",
+          "require_files": ["Evenicle.ain", "Evenicle.ex"]
+        },
+        {
+          "step": "extract_to_staging"
+        },
+        {
+          "step": "copy_tree",
+          "exclude_globs": ["README.txt"]
+        }
+      ]
+    }
+  ]
+}

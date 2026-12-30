@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "id": "senran-kagura-shinovi-versus-unburger",
+  "title": "Senran Kagura: Shinovi Versus",
+  "tags": ["pc", "action", "senran-kagura"],
+  "summary": {
+    "pl": "Ponowne tłumaczenie i przywrócenie japońskiego skryptu + opcjonalna łatka No Intro (Steam i GOG).",
+    "en": "English script restoration / delocalization mod + optional No Intro EXE patch (Steam & GOG)."
+  },
+  "description": {
+    "pl": "Kopiuje pliki z Patch/ bezpośrednio do głównego folderu gry. Opcjonalną łatkę No Intro (pomijanie logotypów przy starcie) możesz włączyć lub cofnąć jednym kliknięciem poniżej — działa na Windows, Linuxie i Androidzie.",
+    "en": "Copies files from Patch/ directly into the main game directory. The optional No Intro EXE patch can be applied or restored with one click below on Windows, Linux, and Android."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Senran-Kagura-Shinovi-Versus-Unburger-Mod",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "pc-main",
+      "target_kind": "pc_dir",
+      "platform_badge": "pc",
+      "label": {
+        "pl": "PC Steam / GOG (Windows / Linux / Android)",
+        "en": "PC Steam / GOG (Windows / Linux / Android)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "SENRAN.KAGURA.SHINOVI.VERSUS.UNBURGER.MOD.*.zip"
+      },
+      "pc_meta": {
+        "steam_app_ids": [411830],
+        "marker_files": ["SKShinoviVersus.exe", "text/text_unicode.cat"]
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": true
+      },
+      "optional_patches": [
+        {
+          "id": "no-intro",
+          "label": {
+            "pl": "No Intro — pomiń loga startowe (Steam i GOG)",
+            "en": "No Intro — skip startup logos (Steam & GOG)"
+          },
+          "description": {
+            "pl": "Automatycznie rozpoznaje wersję Steam (xdelta3) lub GOG (bezpośredni patch bajtów z zachowaniem OP) i tworzy kopię zapasową oryginalnego EXE.",
+            "en": "Automatically detects Steam (xdelta3) or GOG (direct byte patch preserving OP) and backs up the original EXE."
+          },
+          "target_file": "SKShinoviVersus.exe",
+          "backup_suffix": ".UNBURGER_NOINTRO_ORIGINAL",
+          "variants": [
+            {
+              "kind": "xdelta3_from_archive",
+              "edition_label": "Steam",
+              "clean_sha256": "ac2750fb305b832dd29036878cc3ee7ede962586211037e8583d180d75166435",
+              "patch_glob": "**/SKSV-NoIntro.patch"
+            },
+            {
+              "kind": "hex_bytes",
+              "edition_label": "GOG",
+              "clean_hashes": [
+                "eee55ff31fdba544b785df41751a245c603688aa3153ac4fd492717dbe8e3bde"
+              ],
+              "legacy_hashes": [
+                "37f6a4eaeebf590a25abfd075b42a0479db4126177a77c931beeb8018a6189c0"
+              ],
+              "hunks": [
+                {
+                  "offset": 1592336,
+                  "original_hex": "e8bbfff0ff6a05e804edececff83c40433c0c3cccccccccccccccccccccccccc",
+                  "patched_hex": "e8bbfff0ff6a006a02e812edecff6a0ae8fbececff83c40c33c0c3cccccccccc"
+                }
+              ],
+              "legacy_reset_hunks": [
+                {
+                  "offset": 1589982,
+                  "original_hex": "6a0b",
+                  "patched_hex": "6a0c"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "pipeline": [
+        {
+          "step": "preflight_check",
+          "require_files": ["SKShinoviVersus.exe", "text/text_unicode.cat"]
+        },
+        {
+          "step": "extract_to_staging",
+          "strip_components": 1
+        },
+        {
+          "step": "copy_tree",
+          "source_subdir": "Patch"
+        }
+      ]
+    }
+  ]
+}

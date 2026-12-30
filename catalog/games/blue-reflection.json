@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "id": "blue-reflection-unburger",
+  "title": "BLUE REFLECTION (2017 / Second Light / Quartet)",
+  "tags": ["pc", "jrpg", "blue-reflection", "gust"],
+  "summary": {
+    "pl": "Tłumaczenie, przywrócenie wyciętej zawartości (uncensor) i DLC dla BLUE REFLECTION (2017), Second Light oraz Quartet.",
+    "en": "English translation, uncensor/visual restoration, and legacy DLC restoration for BLUE REFLECTION (2017), Second Light, and Quartet."
+  },
+  "description": {
+    "pl": "Uruchamia natywny transakcyjny patcher brpatcher (Windows i Linux). Przebudowuje archiwa PAK na tym samym dysku (do ~50 GB w Quartet — upewnij się, że masz wolne miejsce!). Na Androidzie pobierz paczkę tutaj i uruchom w DroidDeck Linux Desktop albo na PC.",
+    "en": "Runs the native transactional brpatcher (Windows & Linux). Rebuilds Gust PAK archives on the same filesystem (up to ~50 GB in Quartet — ensure sufficient free disk space). On Android, download the verified package and run inside DroidDeck Linux Desktop or on PC."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Blue-Reflection-Quartet-Uncensor-Restore-Translation-Unburger-Mod",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "*.sha256"
+    }
+  },
+  "targets": [
+    {
+      "id": "pc-brpatcher",
+      "target_kind": "pc_dir",
+      "platform_badge": "pc",
+      "label": {
+        "pl": "PC (2017 / Second Light / Quartet — natywny brpatcher)",
+        "en": "PC (2017 / Second Light / Quartet — native brpatcher)"
+      },
+      "supported_hosts": ["windows", "linux"],
+      "asset_selector": {
+        "any": "Blue-Reflection-Unburger-Mod_*.zip"
+      },
+      "pc_meta": {
+        "steam_app_ids": [658260, 1423600],
+        "marker_files": []
+      },
+      "android_notes": {
+        "mode": "download_and_droiddeck",
+        "droiddeck_hint": true
+      },
+      "cli_options": [
+        {
+          "id": "prepare_only",
+          "label": {
+            "pl": "Tylko sprawdź i przygotuj transakcję bez modyfikacji plików gry (--prepare)",
+            "en": "Verify and prepare transaction only without modifying game files (--prepare)"
+          },
+          "description": {
+            "pl": "Pozostaw odznaczone, aby od razu wykonać pełną instalację domyślnych modułów dla wykrytej edycji gry.",
+            "en": "Leave unchecked to apply the default modules for the detected game edition immediately."
+          },
+          "default_enabled": false,
+          "args_when_enabled": ["--prepare"],
+          "args_when_disabled": ["--install", "--yes"]
+        }
+      ],
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        {
+          "step": "run_external_patcher",
+          "executable": {
+            "windows-x64": "bin/windows-amd64/brpatcher.exe",
+            "linux-x64": "bin/linux-amd64/brpatcher"
+          },
+          "args": [
+            "start",
+            "--game-dir",
+            "{target_dir}",
+            "--no-prompt"
+          ],
+          "cwd": "{staging_dir}",
+          "allow_wine_fallback": false,
+          "timeout_secs": 3600
+        }
+      ]
+    }
+  ]
+}

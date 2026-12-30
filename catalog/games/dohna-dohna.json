@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "dohna-dohna-unburger",
+  "title": "Dohna Dohna",
+  "tags": ["pc", "vn", "jrpg", "alicesoft"],
+  "summary": {
+    "pl": "Przywrócenie honoryfików, japońskiej kolejności imion i poprawki skryptu angielskiego.",
+    "en": "Honorifics restoration, original Japanese name order, and script delocalization for the English PC release."
+  },
+  "description": {
+    "pl": "Podmienia dohnadohna.ain i dohnadohnaEx.ex w głównym folderze gry. Działa na PC oraz na Androidzie (GameNative pamięć zewnętrzna / DroidDeck karta SD lub folder Games).",
+    "en": "Replaces dohnadohna.ain and dohnadohnaEx.ex in the game folder. Works on PC and Android (GameNative external storage / DroidDeck SD card or Games folder)."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Dohna-Dohna-Unburger-Mod",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "pc-main",
+      "target_kind": "pc_dir",
+      "platform_badge": "pc",
+      "label": {
+        "pl": "PC (Drop-in — Windows / Linux / Android)",
+        "en": "PC (Drop-in — Windows / Linux / Android)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "Dohna-Dohna-Unburger-*.zip"
+      },
+      "pc_meta": {
+        "steam_app_ids": [],
+        "marker_files": ["dohnadohna.ain", "dohnadohnaEx.ex"]
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": true
+      },
+      "pipeline": [
+        {
+          "step": "preflight_check",
+          "require_files": ["dohnadohna.ain", "dohnadohnaEx.ex"]
+        },
+        {
+          "step": "extract_to_staging"
+        },
+        {
+          "step": "copy_tree"
+        }
+      ]
+    }
+  ]
+}

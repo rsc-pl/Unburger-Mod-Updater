@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "id": "fire-emblem-7-unburger",
+  "title": "Fire Emblem: Rekka no Ken (FE7)",
+  "tags": ["gba", "fire-emblem", "srpg"],
+  "summary": {
+    "pl": "Poprawka angielskiego tłumaczenia i przywrócenie nazw oraz dialogów z wersji japońskiej (GBA, łatka BPS).",
+    "en": "English text revision restoring Japanese names, tone, and dialogue nuances (GBA BPS patch)."
+  },
+  "description": {
+    "pl": "Wymaga czystego ROM-u US/Australia FE7 (.gba, CRC32 2A524221). Oryginalny ROM pozostaje nietknięty — dostępny wariant Common oraz Honorifics.",
+    "en": "Requires a clean US/Australia FE7 ROM (.gba, CRC32 2A524221). Original ROM is never modified. Available in Common and Honorifics variants."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Fire-Emblem-GBA-Unburger",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "gba-honorifics",
+      "target_kind": "rom_file",
+      "platform_badge": "gba",
+      "label": {
+        "pl": "GBA — Z honoryfikami (Honorifics)",
+        "en": "GBA — Honorifics"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "Fire.Emblem.7.*.zip"
+      },
+      "disc_meta": {
+        "console": "gba",
+        "accepted_extensions": [".gba"],
+        "decompress_cso": false,
+        "valid_dumps": [
+          {
+            "label": "Fire Emblem (USA, Australia) Clean ROM",
+            "sha256": "f1200d19771b366b6ead15dec0eee4a7785b538d894c069c36f7592321ee799b",
+            "crc32": "2a524221"
+          }
+        ],
+        "output_naming": "Fire Emblem 7 - Rekka no Ken [Unburger Honorifics {version}].gba"
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "prepare_disc_image", "decompress_cso": false },
+        { "step": "verify_source_disc", "allow_override": false },
+        { "step": "apply_binary_patch", "format": "bps", "patch_glob": "*Honorifics*.bps" }
+      ]
+    },
+    {
+      "id": "gba-common",
+      "target_kind": "rom_file",
+      "platform_badge": "gba",
+      "label": {
+        "pl": "GBA — Bez honoryfików (Common)",
+        "en": "GBA — Common (No Honorifics)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "Fire.Emblem.7.*.zip"
+      },
+      "disc_meta": {
+        "console": "gba",
+        "accepted_extensions": [".gba"],
+        "decompress_cso": false,
+        "valid_dumps": [
+          {
+            "label": "Fire Emblem (USA, Australia) Clean ROM",
+            "sha256": "f1200d19771b366b6ead15dec0eee4a7785b538d894c069c36f7592321ee799b",
+            "crc32": "2a524221"
+          }
+        ],
+        "output_naming": "Fire Emblem 7 - Rekka no Ken [Unburger {version}].gba"
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "prepare_disc_image", "decompress_cso": false },
+        { "step": "verify_source_disc", "allow_override": false },
+        { "step": "apply_binary_patch", "format": "bps", "patch_glob": "*(Unburger Mod).bps" }
+      ]
+    }
+  ]
+}

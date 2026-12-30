@@ -1,0 +1,30 @@
+# Private local docs, plans, notes, signing keys, and scratch tools
+.local/
+
+# Rust / Cargo
+target/
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+dist/
+.svelte-kit/
+.vite/
+
+# Tauri / Android build outputs
+builds/
+catalog/public/
+src-tauri/target/
+src-tauri/gen/android/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Environment and OS clutter
+__pycache__/
+*.pyc
+.env
+.env.*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "id": "chrono-trigger-ds-kajar",
+  "title": "Chrono Trigger DS",
+  "tags": ["nds", "jrpg", "chrono-trigger"],
+  "summary": {
+    "pl": "Port angielskiego ponownego tłumaczenia KWhazit / Kajar na Nintendo DS (łatka BPS, wariant Polished Faithful lub Original Kajar).",
+    "en": "Port of the KWhazit / Chrono Compendium English retranslation to Nintendo DS (BPS patch, Polished Faithful or Original Kajar)."
+  },
+  "description": {
+    "pl": "Wymaga czystego ROM-u Chrono Trigger DS (US, rev 0, CRC32 B3836946). Na DSi/3DS (TWiLight Menu++) zalecane nds-bootstrap v2.8.3+.",
+    "en": "Requires a clean Chrono Trigger DS (US, rev 0, CRC32 B3836946) ROM. On DSi/3DS via TWiLight Menu++, use nds-bootstrap v2.8.3 or newer."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Chrono-Trigger-DS-KWhazit-Fan-Translation-Port",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "nds-polished",
+      "target_kind": "rom_file",
+      "platform_badge": "nds",
+      "label": {
+        "pl": "NDS — Polished Faithful (zalecana)",
+        "en": "NDS — Polished Faithful (recommended)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "Chrono.Trigger.DS.*.zip"
+      },
+      "disc_meta": {
+        "console": "nds",
+        "accepted_extensions": [".nds"],
+        "decompress_cso": false,
+        "valid_dumps": [
+          {
+            "label": "Chrono Trigger (USA) (En,Fr) Rev 0 Clean ROM",
+            "sha256": "46df8e729e5f0d67ad382ff208d803efd88154a16b39e820d318bb1a1e7549d5",
+            "crc32": "b3836946"
+          }
+        ],
+        "output_naming": "Chrono Trigger DS [Kajar Polished {version}].nds"
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "prepare_disc_image", "decompress_cso": false },
+        { "step": "verify_source_disc", "allow_override": false },
+        { "step": "apply_binary_patch", "format": "bps", "patch_glob": "polished_faithful/*.bps" }
+      ]
+    },
+    {
+      "id": "nds-original-kajar",
+      "target_kind": "rom_file",
+      "platform_badge": "nds",
+      "label": {
+        "pl": "NDS — Original Kajar Transfer",
+        "en": "NDS — Original Kajar Transfer"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "Chrono.Trigger.DS.*.zip"
+      },
+      "disc_meta": {
+        "console": "nds",
+        "accepted_extensions": [".nds"],
+        "decompress_cso": false,
+        "valid_dumps": [
+          {
+            "label": "Chrono Trigger (USA) (En,Fr) Rev 0 Clean ROM",
+            "sha256": "46df8e729e5f0d67ad382ff208d803efd88154a16b39e820d318bb1a1e7549d5",
+            "crc32": "b3836946"
+          }
+        ],
+        "output_naming": "Chrono Trigger DS [Kajar Original {version}].nds"
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "prepare_disc_image", "decompress_cso": false },
+        { "step": "verify_source_disc", "allow_override": false },
+        { "step": "apply_binary_patch", "format": "bps", "patch_glob": "original_kajar_transfer/*.bps" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "id": "unicorn-overlord-unburger",
+  "title": "Unicorn Overlord",
+  "tags": ["switch", "srpg"],
+  "summary": {
+    "pl": "Ponowne angielskie tłumaczenie i delokalizacja na podstawie japońskiego skryptu (wersja z honoryfikami lub bez).",
+    "en": "English re-translation and delocalization from the Japanese script (Honorifics or No Honorifics)."
+  },
+  "description": {
+    "pl": "Zawiera poprawione dialogi oraz zintegrowaną łatkę japońskich głosów.",
+    "en": "Includes re-translated dialogue and the integrated Japanese voice patch."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Unicorn-Overlord-Unburger",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "switch-honorifics",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch",
+      "label": {
+        "pl": "Switch — Z honoryfikami (Honorifics)",
+        "en": "Switch — Honorifics"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "unicorn-overlord-honorifics-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "Unicorn Overlord - Unburger Mod",
+        "title_ids": [
+          { "id": "010069401ADB8000", "region": "US/EU", "default": true }
+        ],
+        "supported_game_versions": ["1.0.5"]
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    },
+    {
+      "id": "switch-no-honorifics",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch",
+      "label": {
+        "pl": "Switch — Bez honoryfików (No Honorifics)",
+        "en": "Switch — No Honorifics"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "unicorn-overlord-no-honorifics-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "Unicorn Overlord - Unburger Mod",
+        "title_ids": [
+          { "id": "010069401ADB8000", "region": "US/EU", "default": true }
+        ],
+        "supported_game_versions": ["1.0.5"]
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    }
+  ]
+}

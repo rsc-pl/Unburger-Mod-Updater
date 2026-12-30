@@ -1,0 +1,173 @@
+name: Release Builds
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - run: npm ci
+      - run: npm run check
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  build-linux:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - run: npm ci
+      - name: Build Linux release binary and run leak check
+        env:
+          VITE_CATALOG_URL: ${{ vars.DEFAULT_CATALOG_URL }}
+        run: ./scripts/build-release.sh desktop-bin
+      - name: Package Linux artifact
+        run: |
+          mkdir -p release-artifacts
+          cp target/release/unburger-mod-updater release-artifacts/unburger-mod-updater-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: release-artifacts/*
+
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: Build Windows release binary and run leak check
+        shell: pwsh
+        env:
+          VITE_CATALOG_URL: ${{ vars.DEFAULT_CATALOG_URL }}
+        run: |
+          npm run build
+          $repo = (Get-Location).Path
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          $env:RUSTFLAGS = "--remap-path-prefix=$repo=/src --remap-path-prefix=$cargoHome=/cargo --remap-path-prefix=$rustupHome=/rust"
+          cargo build --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          $exe = "target/release/unburger-mod-updater.exe"
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+          foreach ($pat in @("C:\Users\", "/home/", "/Users/")) {
+            if ($ascii.IndexOf($pat, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+              Write-Error "LEAK DETECTED in Windows binary: $pat"
+              exit 1
+            }
+          }
+          Write-Host "LEAK CHECK PASSED (Windows)"
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          Copy-Item $exe release-artifacts/unburger-mod-updater-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: release-artifacts/*
+
+  build-android:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK
+        run: sdkmanager "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - run: npm ci
+      - name: Decode generic keystore if configured
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p .local/signing
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            echo "$KEYSTORE_B64" | base64 -d > .local/signing/release.keystore
+            printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=release\nkeyPassword=%s\n' "$KEYSTORE_PASS" "$KEYSTORE_PASS" > .local/signing/keystore.properties
+          else
+            PASS="generic-ephemeral-pass"
+            keytool -genkeypair -noprompt \
+              -keystore .local/signing/release.keystore \
+              -storepass "$PASS" -keypass "$PASS" \
+              -alias release -keyalg RSA -keysize 4096 -validity 10000 \
+              -dname "CN=App, OU=Release, O=Community, C=US"
+            printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=release\nkeyPassword=%s\n' "$PASS" "$PASS" > .local/signing/keystore.properties
+          fi
+      - name: Initialize Tauri Android and build signed release APK
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          VITE_CATALOG_URL: ${{ vars.DEFAULT_CATALOG_URL }}
+        run: |
+          npx tauri android init --ci
+          ./scripts/build-release.sh android
+          mkdir -p release-artifacts
+          APK_PATH="$(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk' | head -n 1)"
+          cp "$APK_PATH" release-artifacts/unburger-mod-updater-android-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64
+          path: release-artifacts/*
+
+  publish-release:
+    needs: [build-linux, build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+      - name: Generate combined SHA256SUMS
+        run: |
+          cd all-artifacts
+          sha256sum * > SHA256SUMS.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG_NAME" all-artifacts/* \
+            --title "$TAG_NAME" \
+            --generate-notes

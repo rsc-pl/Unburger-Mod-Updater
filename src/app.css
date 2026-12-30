@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg: #13151b;
+  --surface: #1d2029;
+  --surface-alt: #262a36;
+  --ink: #f3efe6;
+  --muted: #b4bac8;
+  --frame: #d8d3c8;
+  --ink-on-accent: #111318;
+  --accent-yellow: #f4d35e;
+  --accent-coral: #f06d63;
+  --accent-sky: #6cb8f5;
+  --accent-mint: #5bd9a0;
+  --accent-lilac: #be8ef5;
+  --shadow-color: #06070a;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f0e2;
+  --surface: #ffffff;
+  --surface-alt: #ebe4d2;
+  --ink: #121318;
+  --muted: #4a4f5e;
+  --frame: #121318;
+  --ink-on-accent: #121318;
+  --accent-yellow: #ffe24a;
+  --accent-coral: #ff776e;
+  --accent-sky: #74c4ff;
+  --accent-mint: #6be8ad;
+  --accent-lilac: #cda0ff;
+  --shadow-color: #121318;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-radius: 0;
+  }
+
+  body {
+    margin: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    background-color: var(--bg);
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 24px 24px;
+    color: var(--ink);
+    font-family: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  summary:focus-visible {
+    outline: 3px solid var(--accent-yellow);
+    outline-offset: 2px;
+  }
+
+  :root[data-theme="light"] body {
+    background-image:
+      linear-gradient(to right, rgba(0, 0, 0, 0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0, 0, 0, 0.05) 1px, transparent 1px);
+  }
+
+  select option {
+    background-color: var(--surface);
+    color: var(--ink);
+  }
+}
+
+@layer components {
+  .neo-box {
+    border: 2px solid var(--frame);
+    box-shadow: 5px 5px 0 var(--shadow-color);
+    background-color: var(--surface);
+    color: var(--ink);
+  }
+
+  .neo-accent {
+    border: 2px solid var(--ink-on-accent);
+    box-shadow: 5px 5px 0 var(--shadow-color);
+    color: var(--ink-on-accent);
+  }
+
+  .neo-btn {
+    border: 2px solid var(--frame);
+    box-shadow: 3px 3px 0 var(--shadow-color);
+    font-weight: 800;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: transform 80ms ease, box-shadow 80ms ease;
+  }
+
+  .neo-btn-dark-border {
+    border-color: var(--ink-on-accent);
+  }
+
+  .neo-btn:hover:not(:disabled) {
+    transform: translate(-1px, -1px);
+    box-shadow: 4px 4px 0 var(--shadow-color);
+  }
+
+  .neo-btn:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 1px 1px 0 var(--shadow-color);
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "id": "fire-emblem-myriad-purples-unburger",
+  "title": "Fire Emblem: Myriad Purples, a Thousand Crimsons",
+  "tags": ["switch2", "fire-emblem", "srpg"],
+  "summary": {
+    "pl": "Ponowne angielskie tłumaczenie i przywrócenie nazw (ponad 40 000 zmienionych wpisów) wyłącznie na Nintendo Switch 2.",
+    "en": "English retranslation and name/terminology restoration (40,000+ entries revised) for Nintendo Switch 2."
+  },
+  "description": {
+    "pl": "Wymusza japońskie głosy domyślnie. Obsługuje wersję gry 1.0 na Nintendo Switch 2 (wersja z honoryfikami lub bez).",
+    "en": "Forces Japanese voices by default. Supports Nintendo Switch 2 game version 1.0 (Honorifics or No Honorifics)."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Fire-Emblem-Fortune-Weave-Unburger",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "switch2-honorifics",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch2",
+      "label": {
+        "pl": "Switch 2 — Z honoryfikami (Honorifics)",
+        "en": "Switch 2 — Honorifics"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "FEFW-UNBURGER-Honorifics-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "FEFW-UNBURGER-Honorifics",
+        "title_ids": [
+          { "id": "04007EF01F8AE000", "region": "Switch 2", "default": true }
+        ],
+        "supported_game_versions": ["1.0"]
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    },
+    {
+      "id": "switch2-no-honorifics",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch2",
+      "label": {
+        "pl": "Switch 2 — Bez honoryfików (No Honorifics)",
+        "en": "Switch 2 — No Honorifics"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "FEFW-UNBURGER-No-Honorifics-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "FEFW-UNBURGER-No-Honorifics",
+        "title_ids": [
+          { "id": "04007EF01F8AE000", "region": "Switch 2", "default": true }
+        ],
+        "supported_game_versions": ["1.0"]
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "id": "tokimeki-memorial-human-overhaul",
+  "title": "Tokimeki Memorial: Forever with You",
+  "tags": ["ps1", "switch", "dating-sim", "konami"],
+  "summary": {
+    "pl": "Angielskie tłumaczenie i odbudowa techniczna dla PlayStation (SLPM-86053, automatyczne patchowanie BIN+CUE) oraz Nintendo Switch (Emotional v1.1.0).",
+    "en": "English fan translation and technical restoration for PlayStation (SLPM-86053, automatic BIN+CUE patching) and Nintendo Switch (Emotional v1.1.0)."
+  },
+  "description": {
+    "pl": "PS1: wymaga japońskiego wydania PlayStation the Best (SLPM-86053, 2-track BIN+CUE); oryginał pozostaje nietknięty, a ścieżka audio Track 2 kopiuje się automatycznie. Switch: dla wersji Emotional v1.1.0.",
+    "en": "PS1: requires the Japanese PlayStation the Best release (SLPM-86053, 2-track BIN+CUE); original stays untouched and Track 2 audio is copied alongside the patched Track 1. Switch: for Emotional v1.1.0."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Tokimeki-Memorial-Human-Overhaul",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "ps1-bin-cue",
+      "target_kind": "disc_image",
+      "platform_badge": "ps1",
+      "label": {
+        "pl": "PlayStation 1 (SLPM-86053 — patch BIN+CUE)",
+        "en": "PlayStation 1 (SLPM-86053 — BIN+CUE patch)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "*PS1*.zip"
+      },
+      "disc_meta": {
+        "console": "ps1",
+        "accepted_extensions": [".cue", ".bin"],
+        "decompress_cso": false,
+        "cue_mode": "multi_track",
+        "patch_track_index": 1,
+        "valid_dumps": [
+          {
+            "label": "Tokimeki Memorial - Forever with You (Japan) (PlayStation the Best) (SLPM-86053) Track 1",
+            "disc_id": "SLPM-86053",
+            "sha256": "28c3c501b0c67b87ca1e30515da73619497d509ff6adc28ff722aa02897dfb72",
+            "md5": "1c325797656098dc58079793c953fa2d",
+            "crc32": "1beb3b2a"
+          }
+        ],
+        "output_naming": "Tokimeki Memorial - Forever with You [Human Overhaul {version}].bin"
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": false
+      },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "prepare_disc_image", "decompress_cso": false },
+        { "step": "verify_source_disc", "allow_override": false },
+        { "step": "apply_binary_patch", "format": "bps", "patch_glob": "*.bps" }
+      ]
+    },
+    {
+      "id": "switch-emotional",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch",
+      "label": {
+        "pl": "Nintendo Switch (Emotional v1.1.0)",
+        "en": "Nintendo Switch (Emotional v1.1.0)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "*Switch*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "Tokimeki-Memorial-Unburger-Mod",
+        "title_ids": [
+          { "id": "01005F201D534000", "region": "JP (Emotional)", "default": true }
+        ],
+        "supported_game_versions": ["1.1.0"]
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": false
+      },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    }
+  ]
+}

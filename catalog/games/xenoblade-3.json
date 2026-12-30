@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "xenoblade-3-unburger",
+  "title": "Xenoblade 3",
+  "tags": ["switch", "switch2", "xenoblade", "jrpg"],
+  "summary": {
+    "pl": "Pełne ponowne tłumaczenie na angielski z oryginalnego skryptu japońskiego (Switch 1 i Switch 2).",
+    "en": "Complete English retranslation from the original Japanese script, including the story DLC (Switch 1 & Switch 2)."
+  },
+  "description": {
+    "pl": "Wymaga gry w wersji 3.0.0 z dodatkami. Zalecane japońskie głosy.",
+    "en": "Requires game version 3.0.0 with DLC. Japanese voice track recommended."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Xenoblade-3-Unburger",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "switch-1",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch",
+      "label": {
+        "pl": "Nintendo Switch 1",
+        "en": "Nintendo Switch 1"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "*-SW1-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "Xenoblade 3 Unburger",
+        "title_ids": [
+          { "id": "010074F013262000", "region": "Switch 1", "default": true }
+        ],
+        "supported_game_versions": ["3.0.0"]
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    },
+    {
+      "id": "switch-2",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch2",
+      "label": {
+        "pl": "Nintendo Switch 2 Edition",
+        "en": "Nintendo Switch 2 Edition"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "*-SW2-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "Xenoblade 3 Unburger SW2",
+        "title_ids": [
+          { "id": "040074F013262001", "region": "Switch 2 Edition", "default": true },
+          { "id": "010074F013262000", "region": "Switch 1 Base ID" }
+        ],
+        "supported_game_versions": ["3.0.0"]
+      },
+      "android_notes": { "mode": "native", "droiddeck_hint": false },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    }
+  ]
+}

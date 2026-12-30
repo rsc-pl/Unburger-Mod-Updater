@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "id": "senran-kagura-burst-renewal-unburger",
+  "title": "Senran Kagura: Burst Re:Newal",
+  "tags": ["pc", "action", "senran-kagura"],
+  "summary": {
+    "pl": "Kompletne ponowne tłumaczenie skryptu + dwie niezależne opcjonalne łatki EXE (Skip Logos i ikony PlayStation).",
+    "en": "Complete English script restoration + two independent optional EXE patches (Skip Startup Logos & PlayStation Button Prompts)."
+  },
+  "description": {
+    "pl": "Kopiuje GameData/ do folderu gry. Obie opcjonalne łatki EXE poniżej można włączać i wyłączać niezależnie (weryfikacja SHA-256 na Windows, Linuxie i Androidzie).",
+    "en": "Copies GameData/ into the game directory. Both optional EXE patches below can be toggled independently with full SHA-256 verification on Windows, Linux, and Android."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Senran-Kagura-Burst-Renewal-Unburger-Mod",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "pc-main",
+      "target_kind": "pc_dir",
+      "platform_badge": "pc",
+      "label": {
+        "pl": "PC Steam (Windows / Linux / Android)",
+        "en": "PC Steam (Windows / Linux / Android)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "SENRAN.KAGURA.Burst.ReNewal.Unburger.Mod.*.zip"
+      },
+      "pc_meta": {
+        "steam_app_ids": [889510],
+        "marker_files": [
+          "SKBurstReNewal.exe",
+          "GameData/Localize/EN/Binary/Text/EN.cat"
+        ]
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": true
+      },
+      "optional_patches": [
+        {
+          "id": "skip-startup-logos",
+          "label": {
+            "pl": "Pomiń loga startowe (Skip Startup Logos)",
+            "en": "Skip Startup Logos"
+          },
+          "description": {
+            "pl": "Pomija sekwencję logotypów wydawcy przy starcie, zachowując normalne sprawdzanie DLC. Niezależne od ikon PlayStation.",
+            "en": "Skips publisher/developer startup logos while keeping normal DLC checks. Independent from PlayStation prompts."
+          },
+          "target_file": "SKBurstReNewal.exe",
+          "variants": [
+            {
+              "kind": "hex_bytes",
+              "edition_label": "Steam",
+              "clean_hashes": [
+                "d1c0f45c620a9b0b69024e7550554a0e8c742480b5f52b41878ff213d962dcfb",
+                "5cc1b58c860ed5a1c31402f9cdd8a1216ff7a08161e924873bdd01e5425b1b3c"
+              ],
+              "applied_hashes": [
+                "6fa31775520103c4070354bc6eb97b0f365dac04cc9d0a9cc936536e43d6509c",
+                "b8b4fc6668ef209289cb8c892a2fbe9ae9a1e940e553962bc63ce5cacef7e727"
+              ],
+              "hunks": [
+                {
+                  "offset": 2023575,
+                  "original_hex": "04000000",
+                  "patched_hex": "08000000"
+                }
+              ],
+              "expected_apply_hash": {
+                "d1c0f45c620a9b0b69024e7550554a0e8c742480b5f52b41878ff213d962dcfb": "6fa31775520103c4070354bc6eb97b0f365dac04cc9d0a9cc936536e43d6509c",
+                "5cc1b58c860ed5a1c31402f9cdd8a1216ff7a08161e924873bdd01e5425b1b3c": "b8b4fc6668ef209289cb8c892a2fbe9ae9a1e940e553962bc63ce5cacef7e727"
+              },
+              "expected_restore_hash": {
+                "6fa31775520103c4070354bc6eb97b0f365dac04cc9d0a9cc936536e43d6509c": "d1c0f45c620a9b0b69024e7550554a0e8c742480b5f52b41878ff213d962dcfb",
+                "b8b4fc6668ef209289cb8c892a2fbe9ae9a1e940e553962bc63ce5cacef7e727": "5cc1b58c860ed5a1c31402f9cdd8a1216ff7a08161e924873bdd01e5425b1b3c"
+              }
+            }
+          ]
+        },
+        {
+          "id": "playstation-prompts",
+          "label": {
+            "pl": "Ikony przycisków PlayStation (PlayStation Prompts)",
+            "en": "PlayStation Button Prompts"
+          },
+          "description": {
+            "pl": "Wymusza wbudowane ikony przycisków PlayStation nawet przy padzie XInput (nie zmienia mapowania klawiszy). Niezależne od pomijania logotypów.",
+            "en": "Forces built-in PlayStation button prompt icons even with XInput controllers without remapping controls."
+          },
+          "target_file": "SKBurstReNewal.exe",
+          "variants": [
+            {
+              "kind": "hex_bytes",
+              "edition_label": "Steam",
+              "clean_hashes": [
+                "d1c0f45c620a9b0b69024e7550554a0e8c742480b5f52b41878ff213d962dcfb",
+                "6fa31775520103c4070354bc6eb97b0f365dac04cc9d0a9cc936536e43d6509c"
+              ],
+              "applied_hashes": [
+                "5cc1b58c860ed5a1c31402f9cdd8a1216ff7a08161e924873bdd01e5425b1b3c",
+                "b8b4fc6668ef209289cb8c892a2fbe9ae9a1e940e553962bc63ce5cacef7e727"
+              ],
+              "hunks": [
+                {
+                  "offset": 721955,
+                  "original_hex": "33c038057459cf000f94c0",
+                  "patched_hex": "b801000000909090909090"
+                }
+              ],
+              "expected_apply_hash": {
+                "d1c0f45c620a9b0b69024e7550554a0e8c742480b5f52b41878ff213d962dcfb": "5cc1b58c860ed5a1c31402f9cdd8a1216ff7a08161e924873bdd01e5425b1b3c",
+                "6fa31775520103c4070354bc6eb97b0f365dac04cc9d0a9cc936536e43d6509c": "b8b4fc6668ef209289cb8c892a2fbe9ae9a1e940e553962bc63ce5cacef7e727"
+              },
+              "expected_restore_hash": {
+                "5cc1b58c860ed5a1c31402f9cdd8a1216ff7a08161e924873bdd01e5425b1b3c": "d1c0f45c620a9b0b69024e7550554a0e8c742480b5f52b41878ff213d962dcfb",
+                "b8b4fc6668ef209289cb8c892a2fbe9ae9a1e940e553962bc63ce5cacef7e727": "6fa31775520103c4070354bc6eb97b0f365dac04cc9d0a9cc936536e43d6509c"
+              }
+            }
+          ]
+        }
+      ],
+      "pipeline": [
+        {
+          "step": "preflight_check",
+          "require_files": [
+            "SKBurstReNewal.exe",
+            "GameData/Localize/EN/Binary/Text/EN.cat"
+          ]
+        },
+        {
+          "step": "extract_to_staging"
+        },
+        {
+          "step": "copy_tree",
+          "source_subdir": "GameData",
+          "dest_subdir": "GameData"
+        }
+      ]
+    }
+  ]
+}
