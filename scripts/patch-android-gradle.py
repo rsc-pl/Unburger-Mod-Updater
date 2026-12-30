@@ -266,6 +266,9 @@ class SafBridge(private val activity: MainActivity) {
   @JavascriptInterface
   fun isAvailable(): Boolean = true
 
+  @JavascriptInterface
+  fun getNativeLibDir(): String = activity.applicationInfo.nativeLibraryDir ?: ""
+
   internal fun hasAllFilesAccess(): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       Environment.isExternalStorageManager()
@@ -1083,6 +1086,19 @@ def patch_gradle() -> int:
             text = text.replace(rel_anchor, hardening, 1)
         changed = True
 
+    if "useLegacyPackaging = true" not in text:
+        bf_anchor = "    buildFeatures {"
+        if bf_anchor in text:
+            pkg_block = (
+                "    packaging {\n"
+                "        jniLibs {\n"
+                "            useLegacyPackaging = true\n"
+                "        }\n"
+                "    }\n"
+            )
+            text = text.replace(bf_anchor, pkg_block + bf_anchor, 1)
+            changed = True
+
     if "work-runtime-ktx" not in text:
         dep_anchor = "dependencies {"
         if dep_anchor in text:
@@ -1102,6 +1118,7 @@ def patch_manifest() -> int:
     if not MANIFEST_FILE.is_file():
         return 0
     text = MANIFEST_FILE.read_text(encoding="utf-8")
+    changed = False
     needed = [
         '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
         '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />',
@@ -1113,8 +1130,13 @@ def patch_manifest() -> int:
         anchor = '    <uses-permission android:name="android.permission.INTERNET" />'
         if anchor in text:
             text = text.replace(anchor, anchor + "\n" + "\n".join(missing), 1)
-            MANIFEST_FILE.write_text(text, encoding="utf-8")
-            print("Configured Android notification and full storage permissions.")
+            changed = True
+    if 'android:extractNativeLibs="true"' in text:
+        text = text.replace('\n        android:extractNativeLibs="true"', '')
+        changed = True
+    if changed:
+        MANIFEST_FILE.write_text(text, encoding="utf-8")
+        print("Configured Android permissions.")
     return 0
 
 

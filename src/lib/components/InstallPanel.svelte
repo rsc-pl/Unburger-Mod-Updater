@@ -8,6 +8,7 @@
     isContentUri,
     safCheckExpectedFiles,
     safDeleteRelPath,
+    safGetNativeLibDir,
     safInspectSwitchTree,
     safListDiscFiles,
     safPickDirectory,
@@ -615,6 +616,7 @@
             source_disc_path: sourceDiscPath || null,
             output_disc_dir: outputDiscDir || null,
             explicit_title_id: selectedTitleId || null,
+            bundled_bin_dir: isAndroidSafAvailable() ? safGetNativeLibDir() || null : null,
             extra_cli_args: collectExtraCliArgs(),
           },
         });

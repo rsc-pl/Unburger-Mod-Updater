@@ -69,6 +69,8 @@ pub struct InstallCommandInput {
     pub output_disc_dir: Option<String>,
     pub explicit_title_id: Option<String>,
     #[serde(default)]
+    pub bundled_bin_dir: Option<String>,
+    #[serde(default)]
     pub extra_cli_args: Vec<String>,
 }
 
@@ -361,6 +363,7 @@ async fn install_or_update_mod(
         explicit_title_id: input.explicit_title_id,
         host_key: host_key.to_string(),
         wine_command,
+        bundled_bin_dir: input.bundled_bin_dir.filter(|s| !s.trim().is_empty()).map(PathBuf::from),
         extra_cli_args: input.extra_cli_args,
     };
 

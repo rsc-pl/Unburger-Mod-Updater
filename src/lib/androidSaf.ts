@@ -63,6 +63,7 @@ export interface SafSimpleResult {
 
 interface NativeSafBridge {
   isAvailable(): boolean;
+  getNativeLibDir(): string;
   getPermissionStatus(): string;
   requestAllFilesPermission(callbackId: string): void;
   requestNotificationPermission(callbackId: string): void;
@@ -140,6 +141,16 @@ function callNative<T>(invokeFn: (bridge: NativeSafBridge, cbId: string) => void
 
 export function isAndroidSafAvailable(): boolean {
   return typeof window !== "undefined" && Boolean(window.UnburgerSaf?.isAvailable?.());
+}
+
+export function safGetNativeLibDir(): string {
+  const bridge = typeof window !== "undefined" ? window.UnburgerSaf : undefined;
+  if (!bridge?.getNativeLibDir) return "";
+  try {
+    return bridge.getNativeLibDir() || "";
+  } catch {
+    return "";
+  }
 }
 
 export function isContentUri(path: string): boolean {

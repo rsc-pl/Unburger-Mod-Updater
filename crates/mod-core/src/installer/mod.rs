@@ -32,6 +32,8 @@ pub struct InstallRequest {
     pub host_key: String,
     pub wine_command: Option<String>,
     #[serde(default)]
+    pub bundled_bin_dir: Option<PathBuf>,
+    #[serde(default)]
     pub extra_cli_args: Vec<String>,
 }
 
@@ -449,6 +451,7 @@ where
                         &req.host_key,
                         *allow_wine_fallback,
                         req.wine_command.as_deref(),
+                        req.bundled_bin_dir.as_deref(),
                     )?;
 
                     let out_disc_str = output_disc_path
@@ -894,8 +897,23 @@ fn resolve_patcher_command(
     host_key: &str,
     allow_wine_fallback: bool,
     wine_command: Option<&str>,
+    bundled_bin_dir: Option<&Path>,
 ) -> Result<(PathBuf, Vec<String>)> {
     if let Some(pattern) = executable_map.get(host_key) {
+        if let Some(bundled_name) = pattern.strip_prefix("bundled:") {
+            let dir = bundled_bin_dir.ok_or_else(|| {
+                CoreError::UnsupportedHost(format!(
+                    "bundled helper '{bundled_name}' is unavailable on this build"
+                ))
+            })?;
+            let bin = dir.join(bundled_name);
+            if !bin.is_file() {
+                return Err(CoreError::NotFound(format!(
+                    "bundled helper '{bundled_name}' was not included in this build"
+                )));
+            }
+            return Ok((bin, Vec::new()));
+        }
         let bin = find_first_matching_file(staging_dir, pattern)?;
         ensure_executable(&bin)?;
         return Ok((bin, Vec::new()));
@@ -927,12 +945,16 @@ async fn run_process_logged<F>(
 where
     F: FnMut(String),
 {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .current_dir(cwd)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
+        .stderr(std::process::Stdio::piped());
+    if std::env::var_os("HOME").is_none_or(|v| v.is_empty()) {
+        cmd.env("HOME", cwd);
+        cmd.env("XDG_STATE_HOME", cwd);
+    }
+    let mut child = cmd.spawn()?;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -1074,6 +1096,7 @@ mod tests {
             explicit_title_id: None,
             host_key: "linux-x64".to_string(),
             wine_command: None,
+            bundled_bin_dir: None,
             extra_cli_args: vec![],
         };
 
@@ -1184,6 +1207,7 @@ mod tests {
             explicit_title_id: None,
             host_key: "linux-x64".to_string(),
             wine_command: None,
+            bundled_bin_dir: None,
             extra_cli_args: vec![],
         };
 
@@ -1332,7 +1356,8 @@ mod tests {
                 explicit_title_id: None,
                 host_key: "linux-x64".to_string(),
                 wine_command: None,
-                extra_cli_args: vec![],
+                bundled_bin_dir: None,
+            extra_cli_args: vec![],
             },
             &store,
             &dir.path().join("staging"),
@@ -1360,7 +1385,8 @@ mod tests {
                 explicit_title_id: None,
                 host_key: "linux-x64".to_string(),
                 wine_command: None,
-                extra_cli_args: vec![],
+                bundled_bin_dir: None,
+            extra_cli_args: vec![],
             },
             &store,
             &dir.path().join("staging"),
@@ -1491,7 +1517,8 @@ mod tests {
                 explicit_title_id: None,
                 host_key: "linux-x64".to_string(),
                 wine_command: None,
-                extra_cli_args: vec![],
+                bundled_bin_dir: None,
+            extra_cli_args: vec![],
             },
             &store,
             &dir.path().join("staging"),
@@ -1566,5 +1593,42 @@ mod tests {
         assert_eq!(fs::read(target_dir.join("orig.bin")).unwrap(), b"CLEAN_ORIGINAL");
         assert!(!target_dir.join("extra.bin").exists());
         assert!(store.list_installations().unwrap().is_empty());
+    }
+
+    #[test]
+    fn resolves_bundled_helper_binary() {
+        let dir = tempdir().unwrap();
+        let bundled_dir = dir.path().join("jniLibs");
+        fs::create_dir_all(&bundled_dir).unwrap();
+        let helper = bundled_dir.join("libms_updater.so");
+        fs::write(&helper, b"ELF").unwrap();
+
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "android-arm64".to_string(),
+            "bundled:libms_updater.so".to_string(),
+        );
+
+        let (prog, extra) = resolve_patcher_command(
+            dir.path(),
+            &map,
+            "android-arm64",
+            false,
+            None,
+            Some(&bundled_dir),
+        )
+        .unwrap();
+        assert_eq!(prog, helper);
+        assert!(extra.is_empty());
+
+        let missing = resolve_patcher_command(
+            dir.path(),
+            &map,
+            "android-arm64",
+            false,
+            None,
+            None,
+        );
+        assert!(missing.is_err());
     }
 }

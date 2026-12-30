@@ -8,8 +8,8 @@
     "en": "English re-translation, restored graphics, and terminology fixes for Mary Skelter Finale on PC (Steam) and Nintendo Switch."
   },
   "description": {
-    "pl": "PC (Steam): uruchamia oficjalny natywny patcher z archiwum (Windows i Linux), z opcjonalnym usunięciem angielskiego dubbingu i kopią zapasową. Switch: standardowy mod LayeredFS + ExeFS.",
-    "en": "PC (Steam): runs the bundled native patcher (Windows & Linux) with optional English dub removal and original backup. Switch: standard LayeredFS + ExeFS mod."
+    "pl": "PC (Steam): uruchamia oficjalny natywny patcher (Windows, Linux i Android), z opcjonalnym usunięciem angielskiego dubbingu i kopią zapasową. Switch: standardowy mod LayeredFS + ExeFS.",
+    "en": "PC (Steam): runs the native patcher (Windows, Linux, and Android) with optional English dub removal and original backup. Switch: standard LayeredFS + ExeFS mod."
   },
   "source": {
     "provider": "github_releases",
@@ -25,10 +25,10 @@
       "target_kind": "pc_dir",
       "platform_badge": "pc",
       "label": {
-        "pl": "PC Steam (patcher Windows / Linux)",
-        "en": "PC Steam (Windows / Linux patcher)"
+        "pl": "PC Steam (Windows / Linux / Android)",
+        "en": "PC Steam (Windows / Linux / Android)"
       },
-      "supported_hosts": ["windows", "linux"],
+      "supported_hosts": ["windows", "linux", "android"],
       "asset_selector": {
         "any": "Mary-Skelter-2-Finale-UNBURGER-PC-*.zip"
       },
@@ -37,7 +37,7 @@
         "marker_files": []
       },
       "android_notes": {
-        "mode": "download_and_droiddeck",
+        "mode": "native",
         "droiddeck_hint": true
       },
       "cli_options": [
@@ -72,7 +72,8 @@
           "step": "run_external_patcher",
           "executable": {
             "windows-x64": "MarySkelterUnburger.exe",
-            "linux-x64": "MarySkelterUnburger"
+            "linux-x64": "MarySkelterUnburger",
+            "android-arm64": "bundled:libms_updater.so"
           },
           "args": [
             "install",

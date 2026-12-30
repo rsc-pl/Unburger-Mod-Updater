@@ -51,7 +51,7 @@ Instead of tracking separate GitHub repositories, checking hashes by hand, and c
 | --- | --- | --- |
 | **Nintendo Switch & Switch 2** | Detects emulator layouts (Eden, Citron, Sudachi, Ryujinx, Yuzu), custom `load/` folders, and Atmosphere SD roots. Matches TitleIDs and updates only the target mod folder without removing sibling mods or user config files. Separate Switch 1 and Switch 2 emulator folders can be configured in Settings. | Windows, Linux, Android |
 | **PS1 / PSP / GBA / NDS** | Verifies source dumps, decompresses CSO images when needed, patches BIN+CUE (including multi-track audio), ISO, and ROM files (`xdelta3`, `PPF`, `BPS`, `IPS`), and writes a new patched image without overwriting the original. | Windows, Linux, Android |
-| **PC** | Copies mod files with automatic backup and rollback, applies optional verified binary patches directly inside the app, or runs bundled CLI patchers where required. | Windows, Linux, Android (drop-in & binary patches) |
+| **PC** | Copies mod files with automatic backup and rollback, applies optional verified binary patches directly inside the app, or runs native CLI patchers where required. | Windows, Linux, Android (drop-in, binary EXE patches, bundled native patchers) |
 
 ## Core features
 

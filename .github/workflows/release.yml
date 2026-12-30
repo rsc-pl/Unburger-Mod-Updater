@@ -110,6 +110,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
       - uses: android-actions/setup-android@v3
       - name: Install Android NDK
         run: sdkmanager "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
@@ -139,6 +142,7 @@ jobs:
         env:
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
           VITE_CATALOG_URL: ${{ vars.DEFAULT_CATALOG_URL }}
+          MS_UNBURGER_ASSETS_KEY_B64: ${{ secrets.MS_UNBURGER_ASSETS_KEY_B64 }}
         run: |
           npx tauri android init --ci
           ./scripts/build-release.sh android

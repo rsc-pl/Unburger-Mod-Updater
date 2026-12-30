@@ -61,6 +61,7 @@ case "$MODE" in
     export GRADLE_USER_HOME="$REPO_ROOT/.local/gradle-home"
     npm run build
     python3 scripts/patch-android-gradle.py
+    ./scripts/build-ms-android-helper.sh
     npx tauri android build --apk --target aarch64
     APK_PATH="$(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk' | head -n 1)"
     if [[ -z "$APK_PATH" ]]; then
