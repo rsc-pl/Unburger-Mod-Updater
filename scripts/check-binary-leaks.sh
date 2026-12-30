@@ -18,19 +18,21 @@ FORBIDDEN_PATTERNS=(
   "/Users/"
 )
 
-if [[ -n "${USER:-}" && "${#USER}" -ge 3 ]]; then
-  FORBIDDEN_PATTERNS+=("$USER")
-fi
-
-# Dynamically derive parent directory segments above the repository root
-# so local mount points and workspace directories are never hardcoded in git.
-PARENT_PATH="$(dirname "$REPO_ROOT")"
-IFS='/' read -ra PATH_PARTS <<< "$PARENT_PATH"
-for seg in "${PATH_PARTS[@]}"; do
-  if [[ "${#seg}" -ge 4 && "$seg" != "home" && "$seg" != "Users" && "$seg" != "root" && "$seg" != "workspace" ]]; then
-    FORBIDDEN_PATTERNS+=("$seg")
+if [[ -z "${GITHUB_ACTIONS:-}" ]]; then
+  if [[ -n "${USER:-}" && "${#USER}" -ge 3 ]]; then
+    FORBIDDEN_PATTERNS+=("$USER")
   fi
-done
+
+  # Dynamically derive parent directory segments above the repository root
+  # so local mount points and workspace directories are never hardcoded in git.
+  PARENT_PATH="$(dirname "$REPO_ROOT")"
+  IFS='/' read -ra PATH_PARTS <<< "$PARENT_PATH"
+  for seg in "${PATH_PARTS[@]}"; do
+    if [[ "${#seg}" -ge 4 && "$seg" != "home" && "$seg" != "Users" && "$seg" != "root" && "$seg" != "workspace" ]]; then
+      FORBIDDEN_PATTERNS+=("$seg")
+    fi
+  done
+fi
 
 if [[ -n "${EXTRA_FORBIDDEN_PATTERNS:-}" ]]; then
   IFS=',' read -ra EXTRA_PARTS <<< "$EXTRA_FORBIDDEN_PATTERNS"

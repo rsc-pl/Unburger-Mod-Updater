@@ -9,6 +9,7 @@ export interface SafPickResult {
 export interface SafPermissionStatus {
   sdk_int: number;
   notifications_granted: boolean;
+  all_files_granted: boolean;
   legacy_storage_granted: boolean;
   persisted_folders_count: number;
 }
@@ -63,6 +64,7 @@ export interface SafSimpleResult {
 interface NativeSafBridge {
   isAvailable(): boolean;
   getPermissionStatus(): string;
+  requestAllFilesPermission(callbackId: string): void;
   requestNotificationPermission(callbackId: string): void;
   requestLegacyStoragePermission(callbackId: string): void;
   configureBackgroundChecks(
@@ -152,6 +154,10 @@ export function safGetPermissionStatus(): SafPermissionStatus | null {
   } catch {
     return null;
   }
+}
+
+export function safRequestAllFilesPermission(): Promise<SafPermissionRequestResult> {
+  return callNative((b, id) => b.requestAllFilesPermission(id));
 }
 
 export function safRequestNotificationPermission(): Promise<SafPermissionRequestResult> {

@@ -243,10 +243,16 @@
         theme = saved.theme;
         document.documentElement.dataset.theme = theme;
       }
-      if (saved.catalog_url) {
-        catalogUrl = saved.catalog_url;
+      const savedUrl = (saved.catalog_url ?? "").trim();
+      const isStaleLocalUrl =
+        savedUrl.startsWith("http://127.0.0.1") || savedUrl.startsWith("http://localhost");
+      if (savedUrl && !(isStaleLocalUrl && DEFAULT_CATALOG_URL)) {
+        catalogUrl = savedUrl;
       } else if (DEFAULT_CATALOG_URL) {
         catalogUrl = DEFAULT_CATALOG_URL;
+        if (isStaleLocalUrl) {
+          await invoke("set_setting", { key: "catalog_url", value: DEFAULT_CATALOG_URL });
+        }
       }
       if (saved.startup_notifications) {
         notificationsEnabled = saved.startup_notifications !== "false";

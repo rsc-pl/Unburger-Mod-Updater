@@ -2,7 +2,7 @@
   import {
     safGetPermissionStatus,
     safPickDirectory,
-    safRequestLegacyStoragePermission,
+    safRequestAllFilesPermission,
     safRequestNotificationPermission,
     type SafPermissionStatus,
   } from "../androidSaf";
@@ -34,6 +34,19 @@
     status = safGetPermissionStatus();
   }
 
+  async function askAllFilesStorage() {
+    busy = true;
+    errorMsg = null;
+    try {
+      await safRequestAllFilesPermission();
+      refresh();
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function askNotifications() {
     busy = true;
     errorMsg = null;
@@ -47,13 +60,10 @@
     }
   }
 
-  async function askStorageAndFolder() {
+  async function pickSwitchFolderOptional() {
     busy = true;
     errorMsg = null;
     try {
-      if (status && !status.legacy_storage_granted) {
-        await safRequestLegacyStoragePermission();
-      }
       const picked = await safPickDirectory();
       if (picked.ok && picked.uri) {
         pickedUri = picked.uri;
@@ -69,9 +79,7 @@
     }
   }
 
-  const hasStorageAccess = $derived(
-    Boolean(pickedUri) || ((status?.persisted_folders_count ?? 0) > 0 && (status?.legacy_storage_granted ?? true))
-  );
+  const hasAllFiles = $derived(Boolean(status?.all_files_granted));
 </script>
 
 <div class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-2 sm:p-4">
@@ -97,6 +105,45 @@
 
       <div class="border-2 border-[var(--frame)] bg-[var(--surface-alt)] p-3 flex flex-col gap-2">
         <div class="flex items-center justify-between gap-2 flex-wrap">
+          <strong class="text-xs font-black uppercase">{t(locale, "permStorageTitle")}</strong>
+          <span
+            class="px-2 py-0.5 text-[10px] font-mono font-bold border-2 border-[var(--frame)] {hasAllFiles
+              ? 'bg-[var(--accent-mint)] text-[#111318]'
+              : 'bg-[var(--surface)] text-[var(--ink)]'}"
+          >
+            {hasAllFiles ? t(locale, "permGranted") : t(locale, "permPending")}
+          </span>
+        </div>
+        <p class="text-xs text-[var(--muted)]">{t(locale, "permStorageReason")}</p>
+        <div class="flex flex-wrap gap-2">
+          {#if !hasAllFiles}
+            <button
+              type="button"
+              disabled={busy}
+              onclick={askAllFilesStorage}
+              class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-sky)] text-[#111318] disabled:opacity-50"
+            >
+              {t(locale, "permStorageBtn")}
+            </button>
+          {/if}
+          <button
+            type="button"
+            disabled={busy}
+            onclick={pickSwitchFolderOptional}
+            class="neo-btn px-3 py-1.5 text-xs bg-[var(--surface)] text-[var(--ink)] disabled:opacity-50"
+          >
+            {t(locale, "permSwitchFolderBtn")}
+          </button>
+        </div>
+        {#if pickedUri}
+          <div class="text-[11px] font-mono bg-[var(--bg)] border border-[var(--frame)] px-2 py-1 truncate">
+            {pickedUri}
+          </div>
+        {/if}
+      </div>
+
+      <div class="border-2 border-[var(--frame)] bg-[var(--surface-alt)] p-3 flex flex-col gap-2">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
           <strong class="text-xs font-black uppercase">{t(locale, "permNotifTitle")}</strong>
           <span
             class="px-2 py-0.5 text-[10px] font-mono font-bold border-2 border-[var(--frame)] {status?.notifications_granted
@@ -119,35 +166,6 @@
             </button>
           </div>
         {/if}
-      </div>
-
-      <div class="border-2 border-[var(--frame)] bg-[var(--surface-alt)] p-3 flex flex-col gap-2">
-        <div class="flex items-center justify-between gap-2 flex-wrap">
-          <strong class="text-xs font-black uppercase">{t(locale, "permStorageTitle")}</strong>
-          <span
-            class="px-2 py-0.5 text-[10px] font-mono font-bold border-2 border-[var(--frame)] {hasStorageAccess
-              ? 'bg-[var(--accent-mint)] text-[#111318]'
-              : 'bg-[var(--surface)] text-[var(--ink)]'}"
-          >
-            {hasStorageAccess ? t(locale, "permGranted") : t(locale, "permPending")}
-          </span>
-        </div>
-        <p class="text-xs text-[var(--muted)]">{t(locale, "permStorageReason")}</p>
-        {#if pickedUri}
-          <div class="text-[11px] font-mono bg-[var(--bg)] border border-[var(--frame)] px-2 py-1 truncate">
-            {pickedUri}
-          </div>
-        {/if}
-        <div>
-          <button
-            type="button"
-            disabled={busy}
-            onclick={askStorageAndFolder}
-            class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-sky)] text-[#111318] disabled:opacity-50"
-          >
-            {t(locale, "permStorageBtn")}
-          </button>
-        </div>
       </div>
 
       {#if errorMsg}

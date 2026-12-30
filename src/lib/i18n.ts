@@ -85,10 +85,11 @@ const MESSAGES = {
     permNotifReason:
       "Pozwala sprawdzać w tle (co 12 godzin, bez drenu baterii), czy wyszła nowa wersja zainstalowanego przez Ciebie moda, i wyświetlić powiadomienie systemowe.",
     permNotifBtn: "Włącz powiadomienia",
-    permStorageTitle: "Dostęp do pamięci i folderu emulatora / ROM-ów",
+    permStorageTitle: "Pełny dostęp do pamięci urządzenia",
     permStorageReason:
-      "Android wymaga jednorazowego udzielenia dostępu do folderu, w którym instalowane są mody (np. menu ☰ → Eden / Citron / Sudachi → folder load, albo katalog ROM-ów / gier PC na karcie SD).",
-    permStorageBtn: "Przyznaj dostęp i wybierz folder",
+      "Pozwala zapisywać mody, kopie zapasowe oraz spatchowane obrazy ROM/ISO bezpośrednio w pamięci telefonu i na karcie SD (bez powolnego kopiowania przez cache). Dla emulatorów Switch (Eden / Citron / Sudachi) możesz dodatkowo wskazać ich folder poniżej lub w Ustawieniach.",
+    permStorageBtn: "Przyznaj pełny dostęp do pamięci",
+    permSwitchFolderBtn: "Opcjonalnie: wskaż folder emulatora Switch (SAF)",
     permLegacyBtn: "Przyznaj uprawnienie pamięci",
     permGranted: "PRZYZNANO",
     permPending: "DO PRZYZNANIA",
@@ -194,10 +195,11 @@ const MESSAGES = {
     permNotifReason:
       "Lets the app check in the background (every 12 hours, battery-friendly) when a newer version of one of your installed mods is released and notify you.",
     permNotifBtn: "Allow notifications",
-    permStorageTitle: "Storage & emulator / ROM folder access",
+    permStorageTitle: "Full device storage access",
     permStorageReason:
-      "Android requires one-time permission to the folder where mods are installed (e.g. ☰ menu → Eden / Citron / Sudachi → load folder, or your ROMs / PC games folder on SD card).",
-    permStorageBtn: "Grant access & pick folder",
+      "Lets the app save mods, backups, and patched ROM/ISO images directly in internal storage and SD cards at native speed. For Switch emulators (Eden / Citron / Sudachi), you can optionally link their folder below or later in Settings.",
+    permStorageBtn: "Grant full storage access",
+    permSwitchFolderBtn: "Optional: link Switch emulator folder (SAF)",
     permLegacyBtn: "Grant storage permission",
     permGranted: "GRANTED",
     permPending: "NOT YET GRANTED",

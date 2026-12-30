@@ -239,7 +239,7 @@
         </div>
       {/if}
 
-      <details open={!DEFAULT_CATALOG_URL} class="border-2 border-[var(--frame)] bg-[var(--surface-alt)] p-3">
+      <details open class="border-2 border-[var(--frame)] bg-[var(--surface-alt)] p-3">
         <summary class="text-xs font-black uppercase cursor-pointer select-none">
           {t(locale, "advancedLabel")}
         </summary>

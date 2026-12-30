@@ -44,8 +44,11 @@ MAIN_ACTIVITY_KT = """package org.unburger.modupdater
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
@@ -61,14 +64,13 @@ class MainActivity : TauriActivity() {
   private var webViewRef: WebView? = null
   private var pendingTreeCallbackId: String? = null
   private var pendingPermCallbackId: String? = null
+  private var pendingAllFilesCallbackId: String? = null
+  private val safBridge: SafBridge by lazy { SafBridge(this) }
   private lateinit var openTreeLauncher: ActivityResultLauncher<Intent>
   private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
-  private lateinit var safBridge: SafBridge
+  private lateinit var allFilesLauncher: ActivityResultLauncher<Intent>
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
-
-    safBridge = SafBridge(this)
     openTreeLauncher = registerForActivityResult(
       ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -88,10 +90,12 @@ class MainActivity : TauriActivity() {
         } catch (_: SecurityException) {
           // Keep session-scoped URI access if persistable grant is unsupported.
         }
+        val directPath = safBridge.tryResolveDirectPath(uri)
         val payload = JSONObject()
         payload.put("ok", true)
-        payload.put("uri", uri.toString())
-        payload.put("label", safBridge.describeTreeUri(uri))
+        payload.put("uri", directPath ?: uri.toString())
+        payload.put("direct", directPath != null)
+        payload.put("label", directPath ?: safBridge.describeTreeUri(uri))
         deliverJsCallback(cbId, payload.toString())
       } else {
         val payload = JSONObject()
@@ -113,6 +117,25 @@ class MainActivity : TauriActivity() {
       payload.put("granted", allGranted)
       deliverJsCallback(cbId, payload.toString())
     }
+
+    allFilesLauncher = registerForActivityResult(
+      ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+      val cbId = pendingAllFilesCallbackId
+      pendingAllFilesCallbackId = null
+      if (cbId == null) return@registerForActivityResult
+      val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+      } else {
+        true
+      }
+      val payload = JSONObject()
+      payload.put("ok", true)
+      payload.put("granted", granted)
+      deliverJsCallback(cbId, payload.toString())
+    }
+
+    super.onCreate(savedInstanceState)
 
     WindowCompat.setDecorFitsSystemWindows(window, false)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -156,6 +179,31 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  internal fun launchAllFilesAccessSettings(callbackId: String) {
+    runOnUiThread {
+      pendingAllFilesCallbackId = callbackId
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        try {
+          val intent = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:$packageName")
+          )
+          allFilesLauncher.launch(intent)
+        } catch (_: Exception) {
+          val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+          allFilesLauncher.launch(fallback)
+        }
+      } else {
+        pendingAllFilesCallbackId = null
+        val payload = JSONObject().apply {
+          put("ok", true)
+          put("granted", true)
+        }
+        deliverJsCallback(callbackId, payload.toString())
+      }
+    }
+  }
+
   internal fun deliverJsCallback(callbackId: String, jsonPayload: String) {
     val quotedId = JSONObject.quote(callbackId)
     val quotedPayload = JSONObject.quote(jsonPayload)
@@ -188,6 +236,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.webkit.JavascriptInterface
 import androidx.core.content.ContextCompat
@@ -217,6 +266,45 @@ class SafBridge(private val activity: MainActivity) {
   @JavascriptInterface
   fun isAvailable(): Boolean = true
 
+  internal fun hasAllFilesAccess(): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      Environment.isExternalStorageManager()
+    } else {
+      ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+        PackageManager.PERMISSION_GRANTED
+    }
+  }
+
+  internal fun tryResolveDirectPath(uri: Uri): String? {
+    if (!hasAllFilesAccess()) return null
+    if (uri.authority != "com.android.externalstorage.documents") return null
+    return try {
+      val docId = DocumentsContract.getTreeDocumentId(uri)
+      val candidate: File? = when {
+        docId.startsWith("primary:") -> {
+          val rel = docId.removePrefix("primary:").trimStart('/')
+          if (rel.isEmpty()) Environment.getExternalStorageDirectory()
+          else File(Environment.getExternalStorageDirectory(), rel)
+        }
+        docId.contains(":") -> {
+          val idx = docId.indexOf(':')
+          val vol = docId.substring(0, idx)
+          val rel = docId.substring(idx + 1).trimStart('/')
+          val root = File("/storage/$vol")
+          if (rel.isEmpty()) root else File(root, rel)
+        }
+        else -> null
+      }
+      if (candidate != null && candidate.isDirectory && candidate.canRead() && candidate.canWrite()) {
+        candidate.absolutePath
+      } else {
+        null
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
   @JavascriptInterface
   fun getPermissionStatus(): String {
     val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -225,12 +313,7 @@ class SafBridge(private val activity: MainActivity) {
     } else {
       true
     }
-    val legacyStorageGranted = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
-      ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-        PackageManager.PERMISSION_GRANTED
-    } else {
-      true
-    }
+    val allFiles = hasAllFilesAccess()
     val persistedCount = try {
       activity.contentResolver.persistedUriPermissions.count { it.isReadPermission && it.isWritePermission }
     } catch (_: Exception) {
@@ -239,9 +322,31 @@ class SafBridge(private val activity: MainActivity) {
     return JSONObject().apply {
       put("sdk_int", Build.VERSION.SDK_INT)
       put("notifications_granted", notifGranted)
-      put("legacy_storage_granted", legacyStorageGranted)
+      put("all_files_granted", allFiles)
+      put("legacy_storage_granted", allFiles)
       put("persisted_folders_count", persistedCount)
     }.toString()
+  }
+
+  @JavascriptInterface
+  fun requestAllFilesPermission(callbackId: String) {
+    if (hasAllFilesAccess()) {
+      val res = JSONObject().apply {
+        put("ok", true)
+        put("granted", true)
+      }
+      activity.deliverJsCallback(callbackId, res.toString())
+      return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      activity.launchAllFilesAccessSettings(callbackId)
+    } else {
+      val perms = arrayOf(
+        Manifest.permission.READ_EXTERNAL_STORAGE,
+        Manifest.permission.WRITE_EXTERNAL_STORAGE
+      )
+      activity.launchPermissionsRequest(callbackId, perms)
+    }
   }
 
   @JavascriptInterface
@@ -299,29 +404,33 @@ class SafBridge(private val activity: MainActivity) {
 
   @JavascriptInterface
   fun configureBackgroundChecks(enabled: Boolean, catalogUrl: String, dbPath: String, locale: String) {
-    val prefs = activity.getSharedPreferences(ModUpdateWorker.PREFS_NAME, Context.MODE_PRIVATE)
-    prefs.edit()
-      .putBoolean(ModUpdateWorker.KEY_ENABLED, enabled)
-      .putString(ModUpdateWorker.KEY_CATALOG_URL, catalogUrl)
-      .putString(ModUpdateWorker.KEY_DB_PATH, dbPath)
-      .putString(ModUpdateWorker.KEY_LOCALE, locale)
-      .apply()
+    try {
+      val prefs = activity.getSharedPreferences(ModUpdateWorker.PREFS_NAME, Context.MODE_PRIVATE)
+      prefs.edit()
+        .putBoolean(ModUpdateWorker.KEY_ENABLED, enabled)
+        .putString(ModUpdateWorker.KEY_CATALOG_URL, catalogUrl)
+        .putString(ModUpdateWorker.KEY_DB_PATH, dbPath)
+        .putString(ModUpdateWorker.KEY_LOCALE, locale)
+        .apply()
 
-    val wm = WorkManager.getInstance(activity.applicationContext)
-    if (enabled && catalogUrl.isNotBlank()) {
-      val constraints = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.CONNECTED)
-        .build()
-      val request = PeriodicWorkRequestBuilder<ModUpdateWorker>(12, TimeUnit.HOURS)
-        .setConstraints(constraints)
-        .build()
-      wm.enqueueUniquePeriodicWork(
-        ModUpdateWorker.WORK_NAME,
-        ExistingPeriodicWorkPolicy.UPDATE,
-        request
-      )
-    } else {
-      wm.cancelUniqueWork(ModUpdateWorker.WORK_NAME)
+      val wm = WorkManager.getInstance(activity.applicationContext)
+      if (enabled && catalogUrl.isNotBlank()) {
+        val constraints = Constraints.Builder()
+          .setRequiredNetworkType(NetworkType.CONNECTED)
+          .build()
+        val request = PeriodicWorkRequestBuilder<ModUpdateWorker>(12, TimeUnit.HOURS)
+          .setConstraints(constraints)
+          .build()
+        wm.enqueueUniquePeriodicWork(
+          ModUpdateWorker.WORK_NAME,
+          ExistingPeriodicWorkPolicy.UPDATE,
+          request
+        )
+      } else {
+        wm.cancelUniqueWork(ModUpdateWorker.WORK_NAME)
+      }
+    } catch (_: Throwable) {
+      // Avoid crashing if background scheduling is restricted by OEM policy.
     }
   }
 
@@ -936,6 +1045,7 @@ PROGUARD_RULES = f"""
 -keep class org.unburger.modupdater.ModUpdateWorker {{
     public *;
 }}
+-keep class androidx.work.** {{ *; }}
 """
 
 
@@ -994,6 +1104,7 @@ def patch_manifest() -> int:
     text = MANIFEST_FILE.read_text(encoding="utf-8")
     needed = [
         '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+        '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />',
         '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
         '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
     ]
@@ -1003,7 +1114,7 @@ def patch_manifest() -> int:
         if anchor in text:
             text = text.replace(anchor, anchor + "\n" + "\n".join(missing), 1)
             MANIFEST_FILE.write_text(text, encoding="utf-8")
-            print("Configured Android notification and legacy storage permissions.")
+            print("Configured Android notification and full storage permissions.")
     return 0
 
 
@@ -1020,8 +1131,8 @@ def patch_android_sources() -> int:
         pg = PROGUARD_FILE.read_text(encoding="utf-8")
         if PROGUARD_MARKER not in pg:
             PROGUARD_FILE.write_text(pg.rstrip() + "\n" + PROGUARD_RULES, encoding="utf-8")
-        elif "ModUpdateWorker" not in pg:
-            pg = pg.rstrip() + "\n-keep class org.unburger.modupdater.ModUpdateWorker {\n    public *;\n}\n"
+        elif "androidx.work.**" not in pg:
+            pg = pg.rstrip() + "\n-keep class androidx.work.** { *; }\n"
             PROGUARD_FILE.write_text(pg, encoding="utf-8")
         print("Configured ProGuard keep rules.")
     return 0
