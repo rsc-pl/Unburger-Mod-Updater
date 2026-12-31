@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   verify:
@@ -188,3 +189,10 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG_NAME" \
             --generate-notes
+      - name: Refresh Mod Catalog on GitHub Pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run catalog-pages.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref master
