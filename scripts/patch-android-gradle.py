@@ -63,10 +63,12 @@ import org.json.JSONObject
 class MainActivity : TauriActivity() {
   private var webViewRef: WebView? = null
   private var pendingTreeCallbackId: String? = null
+  private var pendingFileCallbackId: String? = null
   private var pendingPermCallbackId: String? = null
   private var pendingAllFilesCallbackId: String? = null
   private val safBridge: SafBridge by lazy { SafBridge(this) }
   private lateinit var openTreeLauncher: ActivityResultLauncher<Intent>
+  private lateinit var openFileLauncher: ActivityResultLauncher<Intent>
   private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
   private lateinit var allFilesLauncher: ActivityResultLauncher<Intent>
 
@@ -96,6 +98,39 @@ class MainActivity : TauriActivity() {
         payload.put("uri", directPath ?: uri.toString())
         payload.put("direct", directPath != null)
         payload.put("label", directPath ?: safBridge.describeTreeUri(uri))
+        deliverJsCallback(cbId, payload.toString())
+      } else {
+        val payload = JSONObject()
+        payload.put("ok", false)
+        payload.put("cancelled", true)
+        deliverJsCallback(cbId, payload.toString())
+      }
+    }
+
+    openFileLauncher = registerForActivityResult(
+      ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+      val cbId = pendingFileCallbackId
+      pendingFileCallbackId = null
+      if (cbId == null) return@registerForActivityResult
+
+      if (result.resultCode == Activity.RESULT_OK && result.data?.data != null) {
+        val uri = result.data!!.data!!
+        val takeFlags = (result.data!!.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          .let { f -> if (f == 0) Intent.FLAG_GRANT_READ_URI_PERMISSION else f }
+        try {
+          contentResolver.takePersistableUriPermission(uri, takeFlags)
+        } catch (_: SecurityException) {
+          // Session-scoped read permission is still valid for the picked document.
+        }
+        val directPath = safBridge.tryResolveDirectFilePath(uri)
+        val displayName = safBridge.queryDisplayName(uri)
+        val payload = JSONObject()
+        payload.put("ok", true)
+        payload.put("uri", directPath ?: uri.toString())
+        payload.put("direct", directPath != null)
+        payload.put("name", displayName)
+        payload.put("label", directPath ?: displayName)
         deliverJsCallback(cbId, payload.toString())
       } else {
         val payload = JSONObject()
@@ -172,6 +207,21 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  internal fun launchFilePicker(callbackId: String) {
+    runOnUiThread {
+      pendingFileCallbackId = callbackId
+      val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        addFlags(
+          Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        )
+      }
+      openFileLauncher.launch(intent)
+    }
+  }
+
   internal fun launchPermissionsRequest(callbackId: String, permissions: Array<String>) {
     runOnUiThread {
       pendingPermCallbackId = callbackId
@@ -213,6 +263,20 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  internal fun deliverJsProgress(callbackId: String, current: Int, total: Int, detail: String) {
+    val quotedId = JSONObject.quote(callbackId)
+    val payload = JSONObject().apply {
+      put("current", current)
+      put("total", total)
+      put("detail", detail)
+    }.toString()
+    val quotedPayload = JSONObject.quote(payload)
+    val script = "window.__unburgerSafProgress && window.__unburgerSafProgress($quotedId, $quotedPayload);"
+    runOnUiThread {
+      webViewRef?.evaluateJavascript(script, null)
+    }
+  }
+
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
@@ -233,13 +297,16 @@ SAF_BRIDGE_KT = """package org.unburger.modupdater
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.webkit.JavascriptInterface
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
@@ -268,6 +335,37 @@ class SafBridge(private val activity: MainActivity) {
 
   @JavascriptInterface
   fun getNativeLibDir(): String = activity.applicationInfo.nativeLibraryDir ?: ""
+
+  @JavascriptInterface
+  fun installApk(apkAbsPath: String): String {
+    return try {
+      val apkFile = File(apkAbsPath)
+      if (!apkFile.isFile) {
+        return JSONObject().apply {
+          put("ok", false)
+          put("error", "APK file not found: $apkAbsPath")
+        }.toString()
+      }
+      val uri = FileProvider.getUriForFile(
+        activity,
+        "${activity.packageName}.fileprovider",
+        apkFile
+      )
+      val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/vnd.android.package-archive")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      activity.runOnUiThread {
+        activity.startActivity(intent)
+      }
+      JSONObject().apply { put("ok", true) }.toString()
+    } catch (e: Exception) {
+      JSONObject().apply {
+        put("ok", false)
+        put("error", e.message ?: e.javaClass.simpleName)
+      }.toString()
+    }
+  }
 
   internal fun hasAllFilesAccess(): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -306,6 +404,56 @@ class SafBridge(private val activity: MainActivity) {
     } catch (_: Exception) {
       null
     }
+  }
+
+  internal fun tryResolveDirectFilePath(uri: Uri): String? {
+    if (!hasAllFilesAccess()) return null
+    return try {
+      val docId = DocumentsContract.getDocumentId(uri)
+      val candidate: File? = when {
+        uri.authority == "com.android.externalstorage.documents" && docId.startsWith("primary:") -> {
+          val rel = docId.removePrefix("primary:").trimStart('/')
+          File(Environment.getExternalStorageDirectory(), rel)
+        }
+        uri.authority == "com.android.externalstorage.documents" && docId.contains(":") -> {
+          val idx = docId.indexOf(':')
+          val vol = docId.substring(0, idx)
+          val rel = docId.substring(idx + 1).trimStart('/')
+          File(File("/storage/$vol"), rel)
+        }
+        docId.startsWith("raw:") -> {
+          File(docId.removePrefix("raw:"))
+        }
+        else -> null
+      }
+      if (candidate != null && candidate.isFile && candidate.canRead()) {
+        candidate.absolutePath
+      } else {
+        null
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  internal fun queryDisplayName(uri: Uri): String {
+    try {
+      activity.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME),
+        null,
+        null,
+        null
+      )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val name = cursor.getString(0)
+          if (!name.isNullOrBlank()) return name
+        }
+      }
+    } catch (_: Exception) {
+      // Fallback to URI path segment below.
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "rom.bin"
   }
 
   @JavascriptInterface
@@ -443,6 +591,39 @@ class SafBridge(private val activity: MainActivity) {
   }
 
   @JavascriptInterface
+  fun pickFile(callbackId: String) {
+    activity.launchFilePicker(callbackId)
+  }
+
+  @JavascriptInterface
+  fun pullDocumentUriToCache(callbackId: String, docUriStr: String, destAbsPath: String) {
+    ioExecutor.execute {
+      try {
+        val docUri = Uri.parse(docUriStr)
+        val destFile = File(destAbsPath)
+        destFile.parentFile?.mkdirs()
+        activity.contentResolver.openInputStream(docUri)?.use { input ->
+          FileOutputStream(destFile).use { output ->
+            val buf = ByteArray(262144)
+            while (true) {
+              val n = input.read(buf)
+              if (n <= 0) break
+              output.write(buf, 0, n)
+            }
+          }
+        } ?: throw IllegalStateException("Cannot open selected file")
+        val res = JSONObject().apply {
+          put("ok", true)
+          put("exists", true)
+        }
+        activity.deliverJsCallback(callbackId, res.toString())
+      } catch (e: Exception) {
+        deliverError(callbackId, e)
+      }
+    }
+  }
+
+  @JavascriptInterface
   fun inspectSwitchTree(callbackId: String, treeUriStr: String, expectedTitleIdsJson: String) {
     ioExecutor.execute {
       try {
@@ -550,27 +731,118 @@ class SafBridge(private val activity: MainActivity) {
       try {
         val treeUri = Uri.parse(treeUriStr)
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val targetBaseId = ensureDirectoryPath(treeUri, rootDocId, baseSubPath)
+        val childrenCache = HashMap<String, MutableMap<String, DocEntry>>()
+        val dirCache = HashMap<String, String>()
+
+        fun cachedChildren(dirId: String): MutableMap<String, DocEntry> {
+          return childrenCache.getOrPut(dirId) {
+            val map = HashMap<String, DocEntry>()
+            for (entry in listChildren(treeUri, dirId)) {
+              map[entry.name.lowercase(Locale.US)] = entry
+            }
+            map
+          }
+        }
+
+        fun ensureDirCached(startDocId: String, relPath: String): String {
+          val norm = relPath.trim('/')
+          if (norm.isEmpty()) return startDocId
+          val cacheKey = "$startDocId/$norm"
+          dirCache[cacheKey]?.let { return it }
+
+          var currentId = startDocId
+          val acc = StringBuilder(startDocId)
+          for (part in norm.split('/').filter { it.isNotEmpty() }) {
+            acc.append('/').append(part)
+            val key = acc.toString()
+            val hit = dirCache[key]
+            if (hit != null) {
+              currentId = hit
+              continue
+            }
+            val map = cachedChildren(currentId)
+            val lower = part.lowercase(Locale.US)
+            val existing = map[lower]
+            currentId = if (existing != null && existing.isDir) {
+              existing.docId
+            } else {
+              val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentId)
+              val createdUri = DocumentsContract.createDocument(
+                activity.contentResolver,
+                parentUri,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                part
+              ) ?: throw IllegalStateException("Failed to create directory '$part'")
+              val newId = DocumentsContract.getDocumentId(createdUri)
+              map[lower] = DocEntry(newId, part, true)
+              childrenCache[newId] = HashMap()
+              newId
+            }
+            dirCache[key] = currentId
+          }
+          return currentId
+        }
+
+        fun writeFileCached(parentDocId: String, fileName: String, localFile: File) {
+          val map = cachedChildren(parentDocId)
+          val lower = fileName.lowercase(Locale.US)
+          val existing = map[lower]
+          val destUri: Uri = if (existing != null && !existing.isDir) {
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+          } else {
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val createdUri = DocumentsContract.createDocument(
+              activity.contentResolver,
+              parentUri,
+              "application/octet-stream",
+              fileName
+            ) ?: throw IllegalStateException("Failed to create file '$fileName'")
+            val newId = DocumentsContract.getDocumentId(createdUri)
+            map[lower] = DocEntry(newId, fileName, false)
+            createdUri
+          }
+
+          val outStream = activity.contentResolver.openOutputStream(destUri, "wt")
+            ?: activity.contentResolver.openOutputStream(destUri, "w")
+            ?: throw IllegalStateException("Cannot open output stream for '$fileName'")
+
+          outStream.use { output ->
+            FileInputStream(localFile).use { input ->
+              input.copyTo(output, 262144)
+            }
+          }
+        }
+
+        val targetBaseId = ensureDirCached(rootDocId, baseSubPath)
 
         val stagingDir = File(stagingAbsPath)
         if (!stagingDir.isDirectory) {
           throw IllegalStateException("Staging directory not found: $stagingAbsPath")
         }
 
-        val writtenRelPaths = mutableListOf<String>()
-        val writtenSet = HashSet<String>()
+        val allFiles = stagingDir.walkTopDown().filter { it.isFile }.toList()
+        val totalFiles = allFiles.size
+        val writtenRelPaths = ArrayList<String>(totalFiles)
+        val writtenSet = HashSet<String>(totalFiles)
 
-        stagingDir.walkTopDown().forEach { file ->
-          if (!file.isFile) return@forEach
+        var lastNotifyMs = 0L
+        allFiles.forEachIndexed { idx, file ->
           val rel = file.relativeTo(stagingDir).path.replace('\\\\', '/')
           val parts = rel.split('/').filter { it.isNotEmpty() }
-          if (parts.isEmpty()) return@forEach
+          if (parts.isEmpty()) return@forEachIndexed
           val parentSub = parts.dropLast(1).joinToString("/")
           val fileName = parts.last()
-          val parentDirId = ensureDirectoryPath(treeUri, targetBaseId, parentSub)
-          writeLocalFileToDir(treeUri, parentDirId, fileName, file)
+          val parentDirId = ensureDirCached(targetBaseId, parentSub)
+          writeFileCached(parentDirId, fileName, file)
           writtenRelPaths.add(rel)
           writtenSet.add(rel)
+
+          val now = System.currentTimeMillis()
+          val done = idx + 1
+          if (done == 1 || done == totalFiles || now - lastNotifyMs >= 90L) {
+            lastNotifyMs = now
+            activity.deliverJsProgress(callbackId, done, totalFiles, rel)
+          }
         }
 
         val obsolete = parseStringList(obsoleteRelPathsJson)
@@ -1122,6 +1394,7 @@ def patch_manifest() -> int:
     needed = [
         '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
         '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />',
+        '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
         '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
         '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
     ]

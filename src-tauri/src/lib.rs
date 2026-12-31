@@ -6,8 +6,8 @@ use mod_core::binary_patch::{
     apply_optional_patch, inspect_optional_patch, restore_optional_patch, OptionalPatchStatus,
 };
 use mod_core::catalog::{
-    CatalogIndex, CatalogService, GameEntry, OptionalPatchSpec, OptionalPatchVariant, SwitchMeta,
-    TargetEntry,
+    CatalogIndex, CatalogService, GameEntry, OptionalPatchSpec, OptionalPatchVariant,
+    ResolvedAsset, SwitchMeta, TargetEntry,
 };
 #[cfg(not(target_os = "android"))]
 use mod_core::detect::{detect_pc_game_dir, discover_switch_emulators};
@@ -15,7 +15,7 @@ use mod_core::detect::DetectedLocation;
 use mod_core::disc::{compute_disc_hashes, DiscHashes};
 use mod_core::download::DownloadManager;
 use mod_core::installer::{
-    prepare_saf_payload, recover_interrupted_installation, run_install_pipeline,
+    prepare_saf_payload_with_progress, recover_interrupted_installation, run_install_pipeline,
     uninstall_installation, InstallRequest, InstallResult, SafPreparedPayload,
 };
 use mod_core::state::{
@@ -58,6 +58,22 @@ struct InstallLogEvent {
     game_id: String,
     target_id: String,
     line: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct StageProgressEvent {
+    game_id: String,
+    target_id: String,
+    stage: String,
+    current: usize,
+    total: usize,
+    detail: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AppSelfUpdateResult {
+    mode: String,
+    path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -569,15 +585,58 @@ async fn prepare_android_saf_install(
         .await
         .map_err(|e| e.to_string())?;
 
-    let payload = prepare_saf_payload(
-        &game,
-        &target,
-        &archive_path,
-        &tree_uri,
-        &store,
-        &staging_root,
-    )
-    .map_err(|e| e.to_string())?;
+    let game_id_ex = game.id.clone();
+    let target_id_ex = target.id.clone();
+    let app_for_ex = app.clone();
+    let db_path_ex = db_path.clone();
+    let staging_root_ex = staging_root.clone();
+    let archive_path_ex = archive_path.clone();
+    let game_ex = game.clone();
+    let target_ex = target.clone();
+    let tree_uri_ex = tree_uri.clone();
+
+    let payload = tokio::task::spawn_blocking(move || {
+        let store = StateStore::open(&db_path_ex).map_err(|e| e.to_string())?;
+        let mut last_pct = 0usize;
+        prepare_saf_payload_with_progress(
+            &game_ex,
+            &target_ex,
+            &archive_path_ex,
+            &tree_uri_ex,
+            &store,
+            &staging_root_ex,
+            |cur, total, name| {
+                let emit_now = if total > 0 {
+                    let pct = (cur * 100) / total;
+                    if pct >= last_pct + 2 || cur == total || cur == 1 {
+                        last_pct = pct;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    cur == 1 || cur % 10 == 0
+                };
+                if emit_now {
+                    let _ = app_for_ex.emit(
+                        "mod://stage-progress",
+                        StageProgressEvent {
+                            game_id: game_id_ex.clone(),
+                            target_id: target_id_ex.clone(),
+                            stage: "extracting".to_string(),
+                            current: cur,
+                            total,
+                            detail: name.to_string(),
+                        },
+                    );
+                }
+            },
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    drop(store);
 
     Ok(SafPreparedResponse {
         payload,
@@ -671,6 +730,83 @@ fn cleanup_local_dir(dir_path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn download_and_apply_app_update(
+    app: AppHandle,
+    asset: ResolvedAsset,
+) -> Result<AppSelfUpdateResult, String> {
+    let (_, staging_root, _) = app_paths(&app)?;
+    let update_dir = staging_root.join("self_update");
+    std::fs::create_dir_all(&update_dir).map_err(|e| e.to_string())?;
+
+    let downloader = DownloadManager::new().map_err(|e| e.to_string())?;
+    let app_for_dl = app.clone();
+    let downloaded = downloader
+        .download_verified(
+            &asset.url,
+            &asset.sha256,
+            &update_dir,
+            &asset.name,
+            move |p| {
+                let _ = app_for_dl.emit(
+                    "mod://app-update-progress",
+                    DownloadProgressEvent {
+                        game_id: "__app__".to_string(),
+                        target_id: "self".to_string(),
+                        downloaded_bytes: p.downloaded_bytes,
+                        total_bytes: p.total_bytes,
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "android")]
+    {
+        return Ok(AppSelfUpdateResult {
+            mode: "android_apk".to_string(),
+            path: downloaded.to_string_lossy().to_string(),
+        });
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&downloaded, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+        let backup_exe = current_exe.with_extension("old");
+        let _ = std::fs::remove_file(&backup_exe);
+        if std::fs::rename(&current_exe, &backup_exe).is_ok() {
+            if let Err(err) = std::fs::copy(&downloaded, &current_exe) {
+                let _ = std::fs::rename(&backup_exe, &current_exe);
+                return Err(format!("failed to replace executable: {err}"));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &current_exe,
+                    std::fs::Permissions::from_mode(0o755),
+                );
+            }
+            let _ = std::fs::remove_file(&backup_exe);
+            return Ok(AppSelfUpdateResult {
+                mode: "replaced_restart".to_string(),
+                path: current_exe.to_string_lossy().to_string(),
+            });
+        }
+        Ok(AppSelfUpdateResult {
+            mode: "downloaded_only".to_string(),
+            path: downloaded.to_string_lossy().to_string(),
+        })
+    }
+}
+
+#[tauri::command]
 fn set_setting(app: AppHandle, key: String, value: String) -> Result<(), String> {
     let (db_path, _, _) = app_paths(&app)?;
     let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
@@ -705,6 +841,7 @@ pub fn run() {
             parse_cue_track_files,
             list_local_files,
             cleanup_local_dir,
+            download_and_apply_app_update,
             list_saved_locations,
             get_settings_map,
             set_setting

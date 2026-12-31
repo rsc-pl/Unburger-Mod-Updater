@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use walkdir::WalkDir;
 
-use crate::archive::{ensure_executable, extract_archive};
+use crate::archive::{ensure_executable, extract_archive_with_progress};
 use crate::catalog::schema::{GameEntry, StepSpec, TargetEntry, TargetKind};
 use crate::disc::{
     apply_binary_patch, compute_disc_hashes, decompress_cso, parse_cue_files, rewrite_cue_sheet,
@@ -194,7 +194,24 @@ where
                     emit("Backup completed.".to_string());
                 }
                 StepSpec::ExtractToStaging { strip_components } => {
-                    let count = extract_archive(&req.archive_path, &staging_dir, *strip_components)?.len();
+                    let mut last_pct = 0usize;
+                    let count = extract_archive_with_progress(
+                        &req.archive_path,
+                        &staging_dir,
+                        *strip_components,
+                        |cur, total, name| {
+                            if total > 0 {
+                                let pct = (cur * 100) / total;
+                                if pct >= last_pct + 4 || cur == total || cur == 1 {
+                                    last_pct = pct;
+                                    emit(format!("[progress:extract:{cur}/{total}] {name}"));
+                                }
+                            } else if cur == 1 || cur % 10 == 0 {
+                                emit(format!("[progress:extract:{cur}/0] {name}"));
+                            }
+                        },
+                    )?
+                    .len();
                     emit(format!("Extracted {count} files to staging."));
                 }
                 StepSpec::CopyTree {
@@ -711,6 +728,29 @@ pub fn prepare_saf_payload(
     store: &StateStore,
     staging_root: &Path,
 ) -> Result<SafPreparedPayload> {
+    prepare_saf_payload_with_progress(
+        game,
+        target,
+        archive_path,
+        tree_uri,
+        store,
+        staging_root,
+        |_, _, _| {},
+    )
+}
+
+pub fn prepare_saf_payload_with_progress<F>(
+    game: &GameEntry,
+    target: &TargetEntry,
+    archive_path: &Path,
+    tree_uri: &str,
+    store: &StateStore,
+    staging_root: &Path,
+    mut on_extract_progress: F,
+) -> Result<SafPreparedPayload>
+where
+    F: FnMut(usize, usize, &str),
+{
     let raw_staging = staging_root.join(format!("saf_raw_{}_{}", game.id, target.id));
     let out_staging = staging_root.join(format!("saf_out_{}_{}", game.id, target.id));
     if raw_staging.exists() {
@@ -752,7 +792,12 @@ pub fn prepare_saf_payload(
         }
     }
 
-    extract_archive(archive_path, &raw_staging, strip_components)?;
+    extract_archive_with_progress(
+        archive_path,
+        &raw_staging,
+        strip_components,
+        &mut on_extract_progress,
+    )?;
 
     let mut new_rel_paths = Vec::new();
     match target.target_kind {

@@ -9,6 +9,18 @@ pub fn extract_archive(
     dest_dir: &Path,
     strip_components: usize,
 ) -> Result<Vec<PathBuf>> {
+    extract_archive_with_progress(archive_path, dest_dir, strip_components, |_, _, _| {})
+}
+
+pub fn extract_archive_with_progress<F>(
+    archive_path: &Path,
+    dest_dir: &Path,
+    strip_components: usize,
+    mut on_progress: F,
+) -> Result<Vec<PathBuf>>
+where
+    F: FnMut(usize, usize, &str),
+{
     fs::create_dir_all(dest_dir)?;
     let lower = archive_path
         .file_name()
@@ -17,11 +29,11 @@ pub fn extract_archive(
         .to_ascii_lowercase();
 
     if lower.ends_with(".zip") {
-        extract_zip(archive_path, dest_dir, strip_components)
+        extract_zip(archive_path, dest_dir, strip_components, &mut on_progress)
     } else if lower.ends_with(".tar.zst") || lower.ends_with(".tzst") {
-        extract_tar_zst(archive_path, dest_dir, strip_components)
+        extract_tar_zst(archive_path, dest_dir, strip_components, &mut on_progress)
     } else if lower.ends_with(".7z") {
-        extract_7z(archive_path, dest_dir, strip_components)
+        extract_7z(archive_path, dest_dir, strip_components, &mut on_progress)
     } else {
         Err(CoreError::UnsupportedArchive(lower))
     }
@@ -51,13 +63,22 @@ pub fn sanitize_entry_path(raw: &Path, strip_components: usize) -> Result<Option
     Ok(Some(stripped))
 }
 
-fn extract_zip(archive_path: &Path, dest_dir: &Path, strip_components: usize) -> Result<Vec<PathBuf>> {
+fn extract_zip<F>(
+    archive_path: &Path,
+    dest_dir: &Path,
+    strip_components: usize,
+    on_progress: &mut F,
+) -> Result<Vec<PathBuf>>
+where
+    F: FnMut(usize, usize, &str),
+{
     let file = File::open(archive_path)?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| CoreError::Archive(e.to_string()))?;
+    let total = archive.len();
     let mut extracted = Vec::new();
 
-    for i in 0..archive.len() {
+    for i in 0..total {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| CoreError::Archive(e.to_string()))?;
@@ -90,17 +111,23 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, strip_components: usize) ->
             }
         }
 
+        let name_str = rel_path.to_string_lossy().to_string();
         extracted.push(rel_path);
+        on_progress(i + 1, total, &name_str);
     }
 
     Ok(extracted)
 }
 
-fn extract_tar_zst(
+fn extract_tar_zst<F>(
     archive_path: &Path,
     dest_dir: &Path,
     strip_components: usize,
-) -> Result<Vec<PathBuf>> {
+    on_progress: &mut F,
+) -> Result<Vec<PathBuf>>
+where
+    F: FnMut(usize, usize, &str),
+{
     let file = File::open(archive_path)?;
     let decoder = zstd::stream::read::Decoder::new(file)
         .map_err(|e| CoreError::Archive(e.to_string()))?;
@@ -144,13 +171,23 @@ fn extract_tar_zst(
             }
         }
 
+        let name_str = rel_path.to_string_lossy().to_string();
         extracted.push(rel_path);
+        on_progress(extracted.len(), 0, &name_str);
     }
 
     Ok(extracted)
 }
 
-fn extract_7z(archive_path: &Path, dest_dir: &Path, strip_components: usize) -> Result<Vec<PathBuf>> {
+fn extract_7z<F>(
+    archive_path: &Path,
+    dest_dir: &Path,
+    strip_components: usize,
+    on_progress: &mut F,
+) -> Result<Vec<PathBuf>>
+where
+    F: FnMut(usize, usize, &str),
+{
     let mut extracted = Vec::new();
     let result = sevenz_rust2::decompress_file_with_extract_fn(
         archive_path,
@@ -172,7 +209,9 @@ fn extract_7z(archive_path: &Path, dest_dir: &Path, strip_components: usize) -> 
             }
             let mut out_file = File::create(&out_path)?;
             io::copy(reader, &mut out_file)?;
+            let name_str = rel_path.to_string_lossy().to_string();
             extracted.push(rel_path);
+            on_progress(extracted.len(), 0, &name_str);
             Ok(true)
         },
     );

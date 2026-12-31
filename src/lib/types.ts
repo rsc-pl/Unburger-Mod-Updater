@@ -28,6 +28,7 @@ export interface AppLatest {
   version: string;
   tag: string;
   release_url: string;
+  assets?: Record<string, ResolvedAsset>;
 }
 
 export interface ReleaseInfo {

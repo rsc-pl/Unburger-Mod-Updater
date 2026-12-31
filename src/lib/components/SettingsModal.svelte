@@ -1,5 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
+  import { cubicOut } from "svelte/easing";
+  import { fade, fly } from "svelte/transition";
   import { isAndroidSafAvailable, safPickDirectory } from "../androidSaf";
   import { DEFAULT_CATALOG_URL } from "../config";
   import { t, type Locale } from "../i18n";
@@ -10,9 +12,9 @@
     catalogUrl,
     notificationsEnabled,
     wineCommand,
-    switch1Dir,
+    switch1Dirs,
     separateSwitch2,
-    switch2Dir,
+    switch2Dirs,
     showWine,
     isAndroid = false,
     onOpenPermissions,
@@ -24,9 +26,9 @@
     catalogUrl: string;
     notificationsEnabled: boolean;
     wineCommand: string;
-    switch1Dir: string;
+    switch1Dirs: string[];
     separateSwitch2: boolean;
-    switch2Dir: string;
+    switch2Dirs: string[];
     showWine: boolean;
     isAndroid?: boolean;
     onOpenPermissions?: () => void;
@@ -36,9 +38,9 @@
       catalogUrl: string;
       notificationsEnabled: boolean;
       wineCommand: string;
-      switch1Dir: string;
+      switch1Dirs: string[];
       separateSwitch2: boolean;
-      switch2Dir: string;
+      switch2Dirs: string[];
     }) => Promise<void>;
     onClose: () => void;
   } = $props();
@@ -48,9 +50,11 @@
   let draftUrl = $state("");
   let draftNotify = $state(true);
   let draftWine = $state("");
-  let draftSw1 = $state("");
+  let draftSw1Dirs = $state<string[]>([]);
+  let draftNewSw1 = $state("");
   let draftSepSw2 = $state(false);
-  let draftSw2 = $state("");
+  let draftSw2Dirs = $state<string[]>([]);
+  let draftNewSw2 = $state("");
 
   $effect(() => {
     draftLocale = locale;
@@ -58,10 +62,43 @@
     draftUrl = catalogUrl;
     draftNotify = notificationsEnabled;
     draftWine = wineCommand;
-    draftSw1 = switch1Dir;
+    draftSw1Dirs = [...switch1Dirs];
     draftSepSw2 = separateSwitch2;
-    draftSw2 = switch2Dir;
+    draftSw2Dirs = [...switch2Dirs];
   });
+
+  function appendUnique(list: string[], value: string): string[] {
+    const clean = value.trim();
+    if (!clean) return list;
+    if (list.includes(clean)) return list;
+    return [...list, clean];
+  }
+
+  function addManual(which: "sw1" | "sw2") {
+    if (which === "sw1") {
+      draftSw1Dirs = appendUnique(draftSw1Dirs, draftNewSw1);
+      draftNewSw1 = "";
+    } else {
+      draftSw2Dirs = appendUnique(draftSw2Dirs, draftNewSw2);
+      draftNewSw2 = "";
+    }
+  }
+
+  function removeDir(which: "sw1" | "sw2", dir: string) {
+    if (which === "sw1") {
+      draftSw1Dirs = draftSw1Dirs.filter((d) => d !== dir);
+    } else {
+      draftSw2Dirs = draftSw2Dirs.filter((d) => d !== dir);
+    }
+  }
+
+  function makePrimary(which: "sw1" | "sw2", dir: string) {
+    if (which === "sw1") {
+      draftSw1Dirs = [dir, ...draftSw1Dirs.filter((d) => d !== dir)];
+    } else {
+      draftSw2Dirs = [dir, ...draftSw2Dirs.filter((d) => d !== dir)];
+    }
+  }
 
   async function pickFolder(which: "sw1" | "sw2") {
     let picked: string | null = null;
@@ -74,22 +111,24 @@
     }
     if (!picked) return;
     if (which === "sw1") {
-      draftSw1 = picked;
+      draftSw1Dirs = appendUnique(draftSw1Dirs, picked);
     } else {
-      draftSw2 = picked;
+      draftSw2Dirs = appendUnique(draftSw2Dirs, picked);
     }
   }
 
   async function submit() {
+    const finalSw1 = appendUnique(draftSw1Dirs, draftNewSw1);
+    const finalSw2 = appendUnique(draftSw2Dirs, draftNewSw2);
     await onSave({
       locale: draftLocale,
       theme: draftTheme,
       catalogUrl: draftUrl.trim() || DEFAULT_CATALOG_URL,
       notificationsEnabled: draftNotify,
       wineCommand: draftWine.trim(),
-      switch1Dir: draftSw1.trim(),
+      switch1Dirs: finalSw1,
       separateSwitch2: draftSepSw2,
-      switch2Dir: draftSw2.trim(),
+      switch2Dirs: finalSw2,
     });
     onClose();
   }
@@ -105,6 +144,7 @@
 
 <div
   role="presentation"
+  transition:fade={{ duration: 170 }}
   onclick={(ev) => {
     if (ev.target === ev.currentTarget) onClose();
   }}
@@ -113,6 +153,7 @@
   <div
     role="dialog"
     aria-modal="true"
+    transition:fly={{ y: 20, duration: 220, easing: cubicOut }}
     style="max-height: calc(100vh - 1rem); max-height: calc(100dvh - 1rem);"
     class="neo-box w-full max-w-lg flex flex-col overflow-hidden"
   >
@@ -159,23 +200,69 @@
           {t(locale, "emulatorsSection")}
         </div>
 
-        <div class="flex flex-col gap-1">
+        <div class="flex flex-col gap-1.5">
           <label for="settings-sw1-dir" class="text-xs font-bold uppercase text-[var(--muted)]">
             {t(locale, "switch1DirLabel")}
           </label>
-          <div class="flex gap-2">
+
+          {#if draftSw1Dirs.length > 0}
+            <div class="flex flex-col gap-1.5">
+              {#each draftSw1Dirs as dir, idx (dir)}
+                <div class="flex items-center gap-1.5 bg-[var(--bg)] border-2 border-[var(--frame)] px-2 py-1.5">
+                  <span class="flex-1 min-w-0 text-[11px] font-mono truncate" title={dir}>{dir}</span>
+                  {#if idx === 0}
+                    <span class="shrink-0 px-1.5 py-0.5 text-[10px] font-black uppercase bg-[var(--accent-mint)] text-[#111318]">
+                      {t(locale, "defaultTag")}
+                    </span>
+                  {:else}
+                    <button
+                      type="button"
+                      onclick={() => makePrimary("sw1", dir)}
+                      class="shrink-0 px-1.5 py-0.5 text-[10px] font-bold uppercase border border-[var(--frame)] bg-[var(--surface)] text-[var(--ink)]"
+                    >
+                      {t(locale, "makeDefault")}
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    onclick={() => removeDir("sw1", dir)}
+                    class="shrink-0 px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[var(--accent-coral)] text-[#111318]"
+                  >
+                    {t(locale, "removeDir")}
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="flex gap-1.5">
             <input
               id="settings-sw1-dir"
               type="text"
-              bind:value={draftSw1}
+              bind:value={draftNewSw1}
+              onkeydown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addManual("sw1");
+                }
+              }}
               class="flex-1 min-w-0 bg-[var(--bg)] border-2 border-[var(--frame)] px-2.5 py-1.5 text-xs font-mono text-[var(--ink)]"
             />
+            {#if draftNewSw1.trim()}
+              <button
+                type="button"
+                onclick={() => addManual("sw1")}
+                class="neo-btn neo-btn-dark-border px-2.5 py-1.5 text-xs bg-[var(--accent-mint)] text-[#111318]"
+              >
+                {t(locale, "addEmulatorDir")}
+              </button>
+            {/if}
             <button
               type="button"
               onclick={() => pickFolder("sw1")}
               class="neo-btn neo-btn-dark-border px-2.5 py-1.5 text-xs bg-[var(--accent-sky)] text-[#111318]"
             >
-              {t(locale, "browseDir")}
+              + {t(locale, "browseDir")}
             </button>
           </div>
         </div>
@@ -186,23 +273,69 @@
         </label>
 
         {#if draftSepSw2}
-          <div class="flex flex-col gap-1">
+          <div class="flex flex-col gap-1.5">
             <label for="settings-sw2-dir" class="text-xs font-bold uppercase text-[var(--muted)]">
               {t(locale, "switch2DirLabel")}
             </label>
-            <div class="flex gap-2">
+
+            {#if draftSw2Dirs.length > 0}
+              <div class="flex flex-col gap-1.5">
+                {#each draftSw2Dirs as dir, idx (dir)}
+                  <div class="flex items-center gap-1.5 bg-[var(--bg)] border-2 border-[var(--frame)] px-2 py-1.5">
+                    <span class="flex-1 min-w-0 text-[11px] font-mono truncate" title={dir}>{dir}</span>
+                    {#if idx === 0}
+                      <span class="shrink-0 px-1.5 py-0.5 text-[10px] font-black uppercase bg-[var(--accent-mint)] text-[#111318]">
+                        {t(locale, "defaultTag")}
+                      </span>
+                    {:else}
+                      <button
+                        type="button"
+                        onclick={() => makePrimary("sw2", dir)}
+                        class="shrink-0 px-1.5 py-0.5 text-[10px] font-bold uppercase border border-[var(--frame)] bg-[var(--surface)] text-[var(--ink)]"
+                      >
+                        {t(locale, "makeDefault")}
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      onclick={() => removeDir("sw2", dir)}
+                      class="shrink-0 px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[var(--accent-coral)] text-[#111318]"
+                    >
+                      {t(locale, "removeDir")}
+                    </button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+
+            <div class="flex gap-1.5">
               <input
                 id="settings-sw2-dir"
                 type="text"
-                bind:value={draftSw2}
+                bind:value={draftNewSw2}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addManual("sw2");
+                  }
+                }}
                 class="flex-1 min-w-0 bg-[var(--bg)] border-2 border-[var(--frame)] px-2.5 py-1.5 text-xs font-mono text-[var(--ink)]"
               />
+              {#if draftNewSw2.trim()}
+                <button
+                  type="button"
+                  onclick={() => addManual("sw2")}
+                  class="neo-btn neo-btn-dark-border px-2.5 py-1.5 text-xs bg-[var(--accent-mint)] text-[#111318]"
+                >
+                  {t(locale, "addEmulatorDir")}
+                </button>
+              {/if}
               <button
                 type="button"
                 onclick={() => pickFolder("sw2")}
                 class="neo-btn neo-btn-dark-border px-2.5 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318]"
               >
-                {t(locale, "browseDir")}
+                + {t(locale, "browseDir")}
               </button>
             </div>
           </div>

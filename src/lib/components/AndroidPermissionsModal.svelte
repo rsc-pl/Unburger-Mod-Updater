@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { cubicOut } from "svelte/easing";
+  import { fade, fly } from "svelte/transition";
   import {
     safGetPermissionStatus,
     safPickDirectory,
@@ -82,10 +84,14 @@
   const hasAllFiles = $derived(Boolean(status?.all_files_granted));
 </script>
 
-<div class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-2 sm:p-4">
+<div
+  transition:fade={{ duration: 170 }}
+  class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-2 sm:p-4"
+>
   <div
     role="dialog"
     aria-modal="true"
+    transition:fly={{ y: 20, duration: 220, easing: cubicOut }}
     style="max-height: calc(100vh - 1rem); max-height: calc(100dvh - 1rem);"
     class="neo-box w-full max-w-lg flex flex-col overflow-hidden"
   >
@@ -130,9 +136,11 @@
             type="button"
             disabled={busy}
             onclick={pickSwitchFolderOptional}
-            class="neo-btn px-3 py-1.5 text-xs bg-[var(--surface)] text-[var(--ink)] disabled:opacity-50"
+            class="neo-btn px-3 py-1.5 text-xs disabled:opacity-50 {pickedUri
+              ? 'neo-btn-dark-border bg-[var(--accent-mint)] text-[#111318]'
+              : 'bg-[var(--surface)] text-[var(--ink)]'}"
           >
-            {t(locale, "permSwitchFolderBtn")}
+            {pickedUri ? t(locale, "permSwitchFolderLinked") : t(locale, "permSwitchFolderBtn")}
           </button>
         </div>
         {#if pickedUri}

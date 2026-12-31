@@ -45,6 +45,8 @@ pub struct AppLatest {
     pub version: String,
     pub tag: String,
     pub release_url: String,
+    #[serde(default)]
+    pub assets: BTreeMap<String, ResolvedAsset>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

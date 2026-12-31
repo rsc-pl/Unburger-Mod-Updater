@@ -132,7 +132,8 @@ mod tests {
             app_latest: Some(AppLatest {
                 version: "0.2.0".to_string(),
                 tag: "v0.2.0".to_string(),
-                release_url: "https://github.com/unburger/app/releases/tag/v0.2.0".to_string(),
+                release_url: "https://github.com/unburger/updater/releases/tag/v0.2.0".to_string(),
+                assets: BTreeMap::new(),
             }),
             games: vec![GameEntry {
                 id: "game-a".to_string(),

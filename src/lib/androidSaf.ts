@@ -2,6 +2,8 @@ export interface SafPickResult {
   ok: boolean;
   cancelled?: boolean;
   uri?: string;
+  direct?: boolean;
+  name?: string;
   label?: string;
   error?: string;
 }
@@ -61,9 +63,16 @@ export interface SafSimpleResult {
   error?: string;
 }
 
+export interface SafProgressPayload {
+  current: number;
+  total: number;
+  detail: string;
+}
+
 interface NativeSafBridge {
   isAvailable(): boolean;
   getNativeLibDir(): string;
+  installApk(apkAbsPath: string): string;
   getPermissionStatus(): string;
   requestAllFilesPermission(callbackId: string): void;
   requestNotificationPermission(callbackId: string): void;
@@ -75,6 +84,8 @@ interface NativeSafBridge {
     locale: string
   ): void;
   pickDirectory(callbackId: string): void;
+  pickFile(callbackId: string): void;
+  pullDocumentUriToCache(callbackId: string, docUri: string, destAbsPath: string): void;
   inspectSwitchTree(callbackId: string, treeUri: string, expectedTitleIdsJson: string): void;
   checkExpectedFiles(callbackId: string, treeUri: string, requiredFilesJson: string): void;
   syncStagingToTree(
@@ -104,10 +115,12 @@ declare global {
   interface Window {
     UnburgerSaf?: NativeSafBridge;
     __unburgerSafResolve?: (callbackId: string, jsonPayload: string) => void;
+    __unburgerSafProgress?: (callbackId: string, jsonPayload: string) => void;
   }
 }
 
 const pending = new Map<string, (val: unknown) => void>();
+const progressHandlers = new Map<string, (p: SafProgressPayload) => void>();
 let nextId = 1;
 
 function ensureResolver() {
@@ -115,6 +128,7 @@ function ensureResolver() {
   if (!window.__unburgerSafResolve) {
     window.__unburgerSafResolve = (callbackId: string, jsonPayload: string) => {
       const fn = pending.get(callbackId);
+      progressHandlers.delete(callbackId);
       if (!fn) return;
       pending.delete(callbackId);
       try {
@@ -124,15 +138,32 @@ function ensureResolver() {
       }
     };
   }
+  if (!window.__unburgerSafProgress) {
+    window.__unburgerSafProgress = (callbackId: string, jsonPayload: string) => {
+      const fn = progressHandlers.get(callbackId);
+      if (!fn) return;
+      try {
+        fn(JSON.parse(jsonPayload) as SafProgressPayload);
+      } catch {
+        // Ignore malformed progress payload.
+      }
+    };
+  }
 }
 
-function callNative<T>(invokeFn: (bridge: NativeSafBridge, cbId: string) => void): Promise<T> {
+function callNative<T>(
+  invokeFn: (bridge: NativeSafBridge, cbId: string) => void,
+  onProgress?: (p: SafProgressPayload) => void
+): Promise<T> {
   ensureResolver();
   const bridge = window.UnburgerSaf;
   if (!bridge) {
     return Promise.reject(new Error("Android SAF bridge is not available."));
   }
   const cbId = `saf_${nextId++}_${Date.now()}`;
+  if (onProgress) {
+    progressHandlers.set(cbId, onProgress);
+  }
   return new Promise<T>((resolve) => {
     pending.set(cbId, (val) => resolve(val as T));
     invokeFn(bridge, cbId);
@@ -198,6 +229,17 @@ export function safPickDirectory(): Promise<SafPickResult> {
   return callNative((b, id) => b.pickDirectory(id));
 }
 
+export function safPickFile(): Promise<SafPickResult> {
+  return callNative((b, id) => b.pickFile(id));
+}
+
+export function safPullDocumentToCache(
+  docUri: string,
+  destAbsPath: string
+): Promise<SafPullResult> {
+  return callNative((b, id) => b.pullDocumentUriToCache(id, docUri, destAbsPath));
+}
+
 export function safInspectSwitchTree(
   treeUri: string,
   expectedTitleIds: string[]
@@ -216,20 +258,35 @@ export function safCheckExpectedFiles(
   );
 }
 
+export function safInstallApk(apkAbsPath: string): SafSimpleResult {
+  const bridge = typeof window !== "undefined" ? window.UnburgerSaf : undefined;
+  if (!bridge?.installApk) {
+    return { ok: false, error: "Android APK installer bridge unavailable." };
+  }
+  try {
+    return JSON.parse(bridge.installApk(apkAbsPath)) as SafSimpleResult;
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+}
+
 export function safSyncStagingToTree(
   treeUri: string,
   stagingAbsPath: string,
   baseSubPath: string,
-  obsoleteRelPaths: string[]
+  obsoleteRelPaths: string[],
+  onProgress?: (p: SafProgressPayload) => void
 ): Promise<SafSyncResult> {
-  return callNative((b, id) =>
-    b.syncStagingToTree(
-      id,
-      treeUri,
-      stagingAbsPath,
-      baseSubPath,
-      JSON.stringify(obsoleteRelPaths)
-    )
+  return callNative(
+    (b, id) =>
+      b.syncStagingToTree(
+        id,
+        treeUri,
+        stagingAbsPath,
+        baseSubPath,
+        JSON.stringify(obsoleteRelPaths)
+      ),
+    onProgress
   );
 }
 

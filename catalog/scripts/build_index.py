@@ -165,6 +165,48 @@ def build_game(recipe_path: pathlib.Path, repo_cache: dict[str, list[dict]]) -> 
     }
 
 
+def fetch_app_latest(app_repo: str) -> dict | None:
+    try:
+        rels = gh_get_json(f"https://api.github.com/repos/{app_repo}/releases?per_page=5")
+    except Exception:
+        return None
+    stable = [r for r in rels if not r.get("draft") and not r.get("prerelease")]
+    if not stable:
+        return None
+    latest = stable[0]
+    sums = resolve_checksums(latest, {"type": "auto", "asset_pattern": "SHA256SUMS*"})
+    patterns = {
+        "windows-x64": "*windows-x64*.exe",
+        "linux-x64": "*linux-x64*",
+        "android-arm64": "*android-arm64*.apk",
+    }
+    assets_out = {}
+    for host_key, pat in patterns.items():
+        for a in latest.get("assets", []):
+            name = a["name"]
+            if name.endswith(".txt") or name.endswith(".sha256"):
+                continue
+            if fnmatch.fnmatch(name, pat):
+                sha = sums.get(name)
+                if sha:
+                    assets_out[host_key] = {
+                        "name": name,
+                        "url": a["browser_download_url"],
+                        "size_bytes": a["size"],
+                        "sha256": sha,
+                    }
+                    break
+    if not assets_out:
+        return None
+    tag = latest["tag_name"]
+    return {
+        "version": tag.lstrip("vV"),
+        "tag": tag,
+        "release_url": latest["html_url"],
+        "assets": assets_out,
+    }
+
+
 def main() -> int:
     games_dir = CATALOG_DIR / "games"
     out_dir = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else (CATALOG_DIR / "public")
@@ -173,7 +215,10 @@ def main() -> int:
     games = []
     for path in sorted(games_dir.glob("*.json")):
         games.append(build_game(path, repo_cache))
-    games.sort(key=lambda g: g["title"].lower())
+    games.sort(key=lambda g: g["latest_release"].get("published_at", ""), reverse=True)
+
+    app_repo = os.environ.get("APP_RELEASE_REPO", "rsc-pl/Unburger-Mod-Updater")
+    app_latest = fetch_app_latest(app_repo)
 
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     index = {
@@ -181,6 +226,8 @@ def main() -> int:
         "generated_at": generated_at,
         "games": games,
     }
+    if app_latest is not None:
+        index["app_latest"] = app_latest
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "index.json").write_text(

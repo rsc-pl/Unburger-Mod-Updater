@@ -1,16 +1,23 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import {
     isPermissionGranted,
     requestPermission,
     sendNotification,
   } from "@tauri-apps/plugin-notification";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
+  import { cubicOut } from "svelte/easing";
+  import { fly } from "svelte/transition";
   import GameCard from "./lib/components/GameCard.svelte";
   import InstallPanel from "./lib/components/InstallPanel.svelte";
   import SettingsModal from "./lib/components/SettingsModal.svelte";
   import AndroidPermissionsModal from "./lib/components/AndroidPermissionsModal.svelte";
-  import { isAndroidSafAvailable, safConfigureBackgroundChecks } from "./lib/androidSaf";
+  import {
+    isAndroidSafAvailable,
+    safConfigureBackgroundChecks,
+    safInstallApk,
+  } from "./lib/androidSaf";
   import { DEFAULT_CATALOG_URL } from "./lib/config";
   import { detectInitialLocale, formatUpdatesBanner, t, type Locale } from "./lib/i18n";
   import type {
@@ -36,9 +43,32 @@
   let catalogUrl = $state(DEFAULT_CATALOG_URL);
   let notificationsEnabled = $state(true);
   let wineCommand = $state("");
-  let switch1Dir = $state("");
+  let switch1Dirs = $state<string[]>([]);
   let separateSwitch2 = $state(false);
-  let switch2Dir = $state("");
+  let switch2Dirs = $state<string[]>([]);
+
+  function parseDirList(jsonStr: string | undefined, legacySingle: string | undefined): string[] {
+    const out: string[] = [];
+    if (jsonStr) {
+      try {
+        const arr = JSON.parse(jsonStr);
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            if (typeof item === "string" && item.trim() && !out.includes(item.trim())) {
+              out.push(item.trim());
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed saved JSON.
+      }
+    }
+    const single = (legacySingle ?? "").trim();
+    if (single && !out.includes(single)) {
+      out.unshift(single);
+    }
+    return out;
+  }
 
   let catalog = $state<CatalogIndex | null>(null);
   let installations = $state<InstallationRecord[]>([]);
@@ -51,14 +81,96 @@
 
   let platformFilter = $state<"all" | PlatformBadge>("all");
   let navFilter = $state<"all" | "updates" | "installed">("all");
+  let sortMode = $state<"newest" | "name">("newest");
   let query = $state("");
   let selectedGameId = $state<string | null>(null);
+  let savedScrollY = $state(0);
   let showSettings = $state(false);
   let showAndroidOnboarding = $state(false);
 
+  let appUpdating = $state(false);
+  let appUpdatePct = $state<number | null>(null);
+  let appUpdateNotice = $state<string | null>(null);
+  let appUpdateError = $state<string | null>(null);
+
+  async function selectGame(id: string) {
+    savedScrollY = typeof window !== "undefined" ? window.scrollY : 0;
+    selectedGameId = id;
+    await tick();
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
+  async function closeGameView() {
+    selectedGameId = null;
+    await tick();
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: savedScrollY, behavior: "instant" as ScrollBehavior });
+    }
+  }
+
+  function handleWindowKeydown(ev: KeyboardEvent) {
+    if (ev.key === "Escape" && selectedGameId && !showSettings && !showAndroidOnboarding) {
+      closeGameView();
+    }
+  }
+
+  async function startAppSelfUpdate() {
+    const upd = updates.app_update;
+    if (!upd) return;
+    const asset = upd.assets?.[host.host_key];
+    if (!asset) {
+      if (typeof window !== "undefined" && upd.release_url) {
+        window.open(upd.release_url, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+
+    appUpdating = true;
+    appUpdatePct = 0;
+    appUpdateError = null;
+    appUpdateNotice = t(locale, "appUpdateDownloading");
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<{ downloaded_bytes: number; total_bytes?: number }>(
+        "mod://app-update-progress",
+        (ev) => {
+          if (ev.payload.total_bytes && ev.payload.total_bytes > 0) {
+            appUpdatePct = Math.min(
+              100,
+              Math.round((ev.payload.downloaded_bytes / ev.payload.total_bytes) * 100)
+            );
+          }
+        }
+      );
+      const res = await invoke<{ mode: string; path: string }>("download_and_apply_app_update", {
+        asset,
+      });
+      appUpdatePct = 100;
+      if (res.mode === "android_apk") {
+        const inst = safInstallApk(res.path);
+        if (!inst.ok) {
+          throw new Error(inst.error ?? "Failed to open Android APK installer");
+        }
+        appUpdateNotice = t(locale, "appUpdateAndroidPrompt");
+      } else if (res.mode === "replaced_restart") {
+        appUpdateNotice = t(locale, "appUpdateRestartHint");
+      } else {
+        appUpdateNotice = `${t(locale, "appUpdateDownloadedTo")}: ${res.path}`;
+      }
+    } catch (err) {
+      appUpdateError = String(err);
+      appUpdateNotice = null;
+    } finally {
+      appUpdating = false;
+      unlisten?.();
+    }
+  }
+
   const filteredGames = $derived.by(() => {
     if (!catalog) return [];
-    return catalog.games.filter((g) => {
+    const list = catalog.games.filter((g) => {
       if (platformFilter !== "all" && !g.targets.some((x) => x.platform_badge === platformFilter)) {
         return false;
       }
@@ -76,6 +188,14 @@
         if (!g.title.toLowerCase().includes(q) && !g.id.toLowerCase().includes(q)) return false;
       }
       return true;
+    });
+    return [...list].sort((a, b) => {
+      if (sortMode === "newest") {
+        const ta = Date.parse(a.latest_release.published_at || "") || 0;
+        const tb = Date.parse(b.latest_release.published_at || "") || 0;
+        if (tb !== ta) return tb - ta;
+      }
+      return (a.sort_title ?? a.title).localeCompare(b.sort_title ?? b.title);
     });
   });
 
@@ -102,7 +222,9 @@
   }
 
   const selectedGame = $derived(
-    filteredGames.find((g) => g.id === selectedGameId) ?? filteredGames[0] ?? null
+    selectedGameId && catalog
+      ? catalog.games.find((g) => g.id === selectedGameId) ?? null
+      : null
   );
 
   async function notifyStartupUpdates(count: number) {
@@ -136,9 +258,6 @@
       installations = payload.installations;
       updates = payload.updates;
       syncState = payload.offline ? "offline" : payload.from_cache ? "cached" : "fresh";
-      if (!selectedGameId && payload.index.games.length > 0) {
-        selectedGameId = payload.index.games[0].id;
-      }
       if (notifyOnUpdates && payload.updates.available_count > 0) {
         await notifyStartupUpdates(payload.updates.available_count);
       }
@@ -155,18 +274,18 @@
     catalogUrl: string;
     notificationsEnabled: boolean;
     wineCommand: string;
-    switch1Dir: string;
+    switch1Dirs: string[];
     separateSwitch2: boolean;
-    switch2Dir: string;
+    switch2Dirs: string[];
   }) {
     locale = vals.locale;
     theme = vals.theme;
     catalogUrl = vals.catalogUrl;
     notificationsEnabled = vals.notificationsEnabled;
     wineCommand = vals.wineCommand;
-    switch1Dir = vals.switch1Dir;
+    switch1Dirs = vals.switch1Dirs;
     separateSwitch2 = vals.separateSwitch2;
-    switch2Dir = vals.switch2Dir;
+    switch2Dirs = vals.switch2Dirs;
     document.documentElement.dataset.theme = theme;
 
     try {
@@ -179,12 +298,14 @@
           value: notificationsEnabled ? "true" : "false",
         }),
         invoke("set_setting", { key: "wine_command", value: wineCommand }),
-        invoke("set_setting", { key: "default_switch1_dir", value: switch1Dir }),
+        invoke("set_setting", { key: "default_switch1_dir", value: switch1Dirs[0] ?? "" }),
+        invoke("set_setting", { key: "switch1_dirs_json", value: JSON.stringify(switch1Dirs) }),
         invoke("set_setting", {
           key: "separate_switch2_emu",
           value: separateSwitch2 ? "true" : "false",
         }),
-        invoke("set_setting", { key: "default_switch2_dir", value: switch2Dir }),
+        invoke("set_setting", { key: "default_switch2_dir", value: switch2Dirs[0] ?? "" }),
+        invoke("set_setting", { key: "switch2_dirs_json", value: JSON.stringify(switch2Dirs) }),
       ]);
     } catch {
       // Ignore persistence errors outside Tauri runtime.
@@ -212,9 +333,14 @@
   }
 
   async function savePickedSwitch1FromOnboarding(uri: string) {
-    switch1Dir = uri;
+    const clean = uri.trim();
+    if (!clean) return;
+    switch1Dirs = [clean, ...switch1Dirs.filter((d) => d !== clean)];
     try {
-      await invoke("set_setting", { key: "default_switch1_dir", value: uri });
+      await Promise.all([
+        invoke("set_setting", { key: "default_switch1_dir", value: clean }),
+        invoke("set_setting", { key: "switch1_dirs_json", value: JSON.stringify(switch1Dirs) }),
+      ]);
     } catch {
       // Ignore outside Tauri runtime.
     }
@@ -233,8 +359,10 @@
           "startup_notifications",
           "wine_command",
           "default_switch1_dir",
+          "switch1_dirs_json",
           "separate_switch2_emu",
           "default_switch2_dir",
+          "switch2_dirs_json",
           "android_onboarding_done",
         ],
       });
@@ -258,9 +386,9 @@
         notificationsEnabled = saved.startup_notifications !== "false";
       }
       if (saved.wine_command) wineCommand = saved.wine_command;
-      if (saved.default_switch1_dir) switch1Dir = saved.default_switch1_dir;
+      switch1Dirs = parseDirList(saved.switch1_dirs_json, saved.default_switch1_dir);
       if (saved.separate_switch2_emu) separateSwitch2 = saved.separate_switch2_emu === "true";
-      if (saved.default_switch2_dir) switch2Dir = saved.default_switch2_dir;
+      switch2Dirs = parseDirList(saved.switch2_dirs_json, saved.default_switch2_dir);
 
       if (host.is_android && isAndroidSafAvailable()) {
         safConfigureBackgroundChecks(notificationsEnabled, catalogUrl, host.db_path ?? "", locale);
@@ -280,9 +408,11 @@
   });
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div class="min-h-screen flex flex-col pb-16 sm:pb-6">
   <div class="max-w-6xl w-full mx-auto p-3 sm:p-5 flex flex-col gap-4 flex-1">
-    <header class="neo-accent px-4 py-3 flex items-center justify-between gap-3 flex-wrap bg-[var(--accent-yellow)]">
+    <header class="neo-header-enter neo-accent px-4 py-3 flex items-center justify-between gap-3 flex-wrap bg-[var(--accent-yellow)]">
       <div class="flex items-center gap-3">
         <span class="bg-[#111318] text-[var(--accent-yellow)] px-2.5 py-1 font-black text-base">UMU</span>
         <div>
@@ -312,9 +442,12 @@
           type="button"
           onclick={() => syncNow(false)}
           disabled={syncing || !catalogUrl}
-          class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--surface)] text-[var(--ink)] disabled:opacity-50"
+          class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--surface)] text-[var(--ink)] disabled:opacity-50 inline-flex items-center gap-1.5"
         >
-          {t(locale, "refresh")}
+          {#if syncing}
+            <span class="neo-spinner" aria-hidden="true"></span>
+          {/if}
+          <span>{t(locale, "refresh")}</span>
         </button>
         <button
           type="button"
@@ -346,9 +479,44 @@
     {/if}
 
     {#if updates.app_update}
-      <div class="neo-accent px-4 py-2.5 bg-[var(--accent-sky)] flex items-center justify-between gap-3 flex-wrap text-xs font-black uppercase">
-        <span>{t(locale, "appUpdateBanner")}: {updates.app_update.tag}</span>
-        <span class="font-mono">{updates.app_update.release_url}</span>
+      <div
+        transition:fly={{ y: -8, duration: 190, easing: cubicOut }}
+        class="neo-accent px-4 py-3 bg-[var(--accent-sky)] flex flex-col gap-2 text-xs font-black"
+      >
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div class="flex flex-col gap-0.5 min-w-0">
+            <span class="uppercase">
+              {t(locale, "appUpdateBanner")}: v{host.app_version} → {updates.app_update.tag}
+            </span>
+            {#if appUpdateNotice}
+              <span class="text-[11px] font-bold normal-case">{appUpdateNotice}</span>
+            {/if}
+            {#if appUpdateError}
+              <span class="text-[11px] font-bold normal-case text-[#7f1d1d] break-all">{appUpdateError}</span>
+            {/if}
+          </div>
+          <button
+            type="button"
+            disabled={appUpdating}
+            onclick={startAppSelfUpdate}
+            class="neo-btn neo-btn-dark-border px-3.5 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318] disabled:opacity-50 inline-flex items-center gap-1.5 w-full sm:w-auto justify-center"
+          >
+            {#if appUpdating}
+              <span class="neo-spinner" aria-hidden="true"></span>
+            {/if}
+            <span>{t(locale, "appUpdateInstallBtn")}</span>
+          </button>
+        </div>
+        {#if appUpdating && appUpdatePct !== null}
+          <div class="neo-progress-track">
+            <div
+              class="neo-progress-fill bg-[var(--accent-yellow)]"
+              style="transform: scaleX({Math.max(0, Math.min(1, appUpdatePct / 100))})"
+            >
+              <div class="neo-progress-stripes"></div>
+            </div>
+          </div>
+        {/if}
       </div>
     {/if}
 
@@ -384,6 +552,37 @@
           {t(locale, "configureNow")}
         </button>
       </section>
+    {:else if selectedGame}
+      {#key selectedGame.id}
+        <div class="neo-detail-enter flex flex-col gap-3">
+          <div class="neo-topbar-enter flex items-center justify-between gap-2 flex-wrap">
+            <button
+              type="button"
+              onclick={closeGameView}
+              class="neo-btn neo-btn-dark-border px-3.5 py-2 text-xs bg-[var(--accent-yellow)] text-[#111318]"
+            >
+              {t(locale, "backToList")}
+            </button>
+            <span class="text-xs font-mono font-bold text-[var(--muted)] truncate">
+              {selectedGame.title} • {selectedGame.latest_release.tag}
+            </span>
+          </div>
+          <InstallPanel
+            game={selectedGame}
+            {host}
+            {locale}
+            {installations}
+            updateItems={updates.items}
+            {detectedSwitchEmus}
+            defaultSwitch1Dir={switch1Dirs[0] ?? ""}
+            {switch1Dirs}
+            {separateSwitch2}
+            defaultSwitch2Dir={switch2Dirs[0] ?? ""}
+            {switch2Dirs}
+            onStateChanged={() => syncNow(false)}
+          />
+        </div>
+      {/key}
     {:else}
       <div class="flex items-center justify-between gap-3 flex-wrap">
         <div class="flex items-center gap-2 flex-wrap">
@@ -429,12 +628,21 @@
           {/each}
         </div>
 
-        <input
-          type="search"
-          bind:value={query}
-          placeholder={t(locale, "searchPlaceholder")}
-          class="bg-[var(--surface)] border-2 border-[var(--frame)] px-3 py-1.5 text-xs font-bold text-[var(--ink)] placeholder:text-[var(--muted)] w-full sm:w-56"
-        />
+        <div class="flex items-center gap-2 w-full sm:w-auto">
+          <button
+            type="button"
+            onclick={() => (sortMode = sortMode === "newest" ? "name" : "newest")}
+            class="neo-btn shrink-0 px-2.5 py-1.5 text-xs bg-[var(--surface)] text-[var(--ink)]"
+          >
+            {sortMode === "newest" ? t(locale, "sortNewest") : t(locale, "sortName")}
+          </button>
+          <input
+            type="search"
+            bind:value={query}
+            placeholder={t(locale, "searchPlaceholder")}
+            class="bg-[var(--surface)] border-2 border-[var(--frame)] px-3 py-1.5 text-xs font-bold text-[var(--ink)] placeholder:text-[var(--muted)] flex-1 sm:w-52 min-w-0"
+          />
+        </div>
       </div>
 
       {#if filteredGames.length === 0}
@@ -442,33 +650,20 @@
           {t(locale, "noGamesMatch")}
         </div>
       {:else}
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {#each filteredGames as game (game.id)}
-            <GameCard
-              {game}
-              {locale}
-              selected={selectedGame?.id === game.id}
-              installation={installations.find((i) => i.game_id === game.id)}
-              updateItem={updates.items.find((u) => u.game_id === game.id)}
-              onSelect={() => (selectedGameId = game.id)}
-            />
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+          {#each filteredGames as game, idx (game.id)}
+            <div class="neo-card-enter h-full flex" style="animation-delay: {Math.min(idx * 18, 200)}ms">
+              <GameCard
+                {game}
+                {locale}
+                selected={false}
+                installation={installations.find((i) => i.game_id === game.id)}
+                updateItem={updates.items.find((u) => u.game_id === game.id)}
+                onSelect={() => selectGame(game.id)}
+              />
+            </div>
           {/each}
         </div>
-
-        {#if selectedGame}
-          <InstallPanel
-            game={selectedGame}
-            {host}
-            {locale}
-            {installations}
-            updateItems={updates.items}
-            {detectedSwitchEmus}
-            defaultSwitch1Dir={switch1Dir}
-            {separateSwitch2}
-            defaultSwitch2Dir={switch2Dir}
-            onStateChanged={() => syncNow(false)}
-          />
-        {/if}
       {/if}
     {/if}
   </div>
@@ -476,22 +671,31 @@
   <nav class="sm:hidden fixed bottom-0 left-0 right-0 h-14 bg-[var(--accent-yellow)] text-[#111] border-t-[3px] border-[#111] grid grid-cols-3 z-40">
     <button
       type="button"
-      onclick={() => (navFilter = "all")}
-      class="font-black uppercase text-xs border-r-2 border-[#111] {navFilter === 'all' ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
+      onclick={() => {
+        selectedGameId = null;
+        navFilter = "all";
+      }}
+      class="font-black uppercase text-xs border-r-2 border-[#111] {navFilter === 'all' && !selectedGameId ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
     >
       {t(locale, "all")}
     </button>
     <button
       type="button"
-      onclick={() => (navFilter = "updates")}
-      class="font-black uppercase text-xs border-r-2 border-[#111] {navFilter === 'updates' ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
+      onclick={() => {
+        selectedGameId = null;
+        navFilter = "updates";
+      }}
+      class="font-black uppercase text-xs border-r-2 border-[#111] {navFilter === 'updates' && !selectedGameId ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
     >
       {t(locale, "updates")} ({updates.available_count})
     </button>
     <button
       type="button"
-      onclick={() => (navFilter = "installed")}
-      class="font-black uppercase text-xs {navFilter === 'installed' ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
+      onclick={() => {
+        selectedGameId = null;
+        navFilter = "installed";
+      }}
+      class="font-black uppercase text-xs {navFilter === 'installed' && !selectedGameId ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
     >
       {t(locale, "installed")}
     </button>
@@ -504,9 +708,9 @@
       {catalogUrl}
       {notificationsEnabled}
       {wineCommand}
-      {switch1Dir}
+      {switch1Dirs}
       {separateSwitch2}
-      {switch2Dir}
+      {switch2Dirs}
       showWine={host.os === "linux"}
       isAndroid={host.is_android}
       onOpenPermissions={() => {
@@ -521,7 +725,7 @@
   {#if showAndroidOnboarding}
     <AndroidPermissionsModal
       {locale}
-      {switch1Dir}
+      switch1Dir={switch1Dirs[0] ?? ""}
       onPickedDefaultFolder={savePickedSwitch1FromOnboarding}
       onComplete={completeAndroidOnboarding}
     />
