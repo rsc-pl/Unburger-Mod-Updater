@@ -494,7 +494,17 @@ where
                     }
 
                     let work_dir = match cwd {
-                        Some(sub) => staging_dir.join(sub),
+                        Some(sub) => {
+                            let expanded = sub
+                                .replace("{staging_dir}", &staging_dir.to_string_lossy())
+                                .replace("{target_dir}", &req.target_dir.to_string_lossy());
+                            let candidate = PathBuf::from(&expanded);
+                            if candidate.is_absolute() {
+                                candidate
+                            } else {
+                                staging_dir.join(candidate)
+                            }
+                        }
                         None => staging_dir.clone(),
                     };
 
@@ -999,26 +1009,47 @@ where
         cmd.env("HOME", cwd);
         cmd.env("XDG_STATE_HOME", cwd);
     }
-    let mut child = cmd.spawn()?;
+    let tmp_missing = std::env::var_os("TMPDIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .is_none_or(|p| !p.is_dir());
+    if tmp_missing {
+        cmd.env("TMPDIR", cwd);
+    }
+    let mut child = cmd.spawn().map_err(|e| CoreError::ExternalPatcherFailed {
+        exit_code: None,
+        message: format!(
+            "failed to launch '{}' (cwd '{}'): {e}",
+            program.display(),
+            cwd.display()
+        ),
+    })?;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
     let wait_future = async {
-        let mut out_lines = Vec::new();
-        if let Some(out) = stdout {
-            let mut reader = BufReader::new(out).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                out_lines.push(line);
+        let out_task = async {
+            let mut lines = Vec::new();
+            if let Some(out) = stdout {
+                let mut reader = BufReader::new(out).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    lines.push(line);
+                }
             }
-        }
-        let mut err_lines = Vec::new();
-        if let Some(err) = stderr {
-            let mut reader = BufReader::new(err).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                err_lines.push(line);
+            lines
+        };
+        let err_task = async {
+            let mut lines = Vec::new();
+            if let Some(err) = stderr {
+                let mut reader = BufReader::new(err).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    lines.push(line);
+                }
             }
-        }
+            lines
+        };
+        let (out_lines, err_lines) = tokio::join!(out_task, err_task);
         let status = child.wait().await?;
         Ok::<_, std::io::Error>((status, out_lines, err_lines))
     };
@@ -1675,5 +1706,92 @@ mod tests {
             None,
         );
         assert!(missing.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn expands_staging_dir_placeholder_in_patcher_cwd() {
+        let dir = tempdir().unwrap();
+        let archive = dir.path().join("mod.zip");
+        let target_dir = dir.path().join("game");
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let script = "#!/bin/sh\npwd > \"$1/cwd.txt\"\n";
+        let file = fs::File::create(&archive).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        zip.start_file("patcher.sh", opts).unwrap();
+        std::io::Write::write_all(&mut zip, script.as_bytes()).unwrap();
+        zip.finish().unwrap();
+
+        let game = GameEntry {
+            id: "cwd-test".to_string(),
+            title: "Cwd Test".to_string(),
+            sort_title: None,
+            tags: vec!["pc".to_string()],
+            summary: LocalizedText::default(),
+            description: LocalizedText::default(),
+            cover_url: None,
+            homepage_url: None,
+            latest_release: ReleaseInfo {
+                tag: "v1.0.0".to_string(),
+                version: "1.0.0".to_string(),
+                published_at: "2026-01-01T00:00:00Z".to_string(),
+                release_url: "https://github.com/example/repo/releases/tag/v1.0.0".to_string(),
+                changelog: LocalizedText::default(),
+            },
+            targets: vec![TargetEntry {
+                id: "pc".to_string(),
+                target_kind: TargetKind::PcDir,
+                platform_badge: PlatformBadge::Pc,
+                label: LocalizedText::default(),
+                supported_hosts: vec![HostOs::Linux],
+                resolved_assets: BTreeMap::new(),
+                switch_meta: None,
+                disc_meta: None,
+                pc_meta: None,
+                android_notes: None,
+                optional_patches: vec![],
+                cli_options: vec![],
+                pipeline: vec![
+                    StepSpec::ExtractToStaging {
+                        strip_components: 0,
+                    },
+                    StepSpec::RunExternalPatcher {
+                        executable: BTreeMap::from([("linux-x64".to_string(), "patcher.sh".to_string())]),
+                        args: vec!["{target_dir}".to_string()],
+                        cwd: Some("{staging_dir}".to_string()),
+                        allow_wine_fallback: false,
+                        timeout_secs: Some(30),
+                    },
+                ],
+            }],
+        };
+
+        let store = StateStore::open(&dir.path().join("state.db")).unwrap();
+        let res = run_install_pipeline(
+            &game,
+            &game.targets[0],
+            &InstallRequest {
+                archive_path: archive,
+                asset_name: "mod.zip".to_string(),
+                asset_sha256: "00".repeat(32),
+                target_dir: target_dir.clone(),
+                source_disc_path: None,
+                output_disc_dir: None,
+                explicit_title_id: None,
+                host_key: "linux-x64".to_string(),
+                wine_command: None,
+                bundled_bin_dir: None,
+                extra_cli_args: vec![],
+            },
+            &store,
+            &dir.path().join("staging"),
+            &dir.path().join("backups"),
+            |_| {},
+        )
+        .await;
+        assert!(res.is_ok(), "expected patcher with cwd={{staging_dir}} to succeed: {res:?}");
+        assert!(target_dir.join("cwd.txt").is_file());
     }
 }

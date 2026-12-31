@@ -18,7 +18,7 @@ Desktop and Android installer for English localization fix mods published on Git
   </a>
 </p>
 
-Instead of tracking separate GitHub repositories, checking hashes by hand, and copying files into the right emulator or game folder after every patch, Unburger Mod Updater keeps everything in one place. It fetches a small catalog index, checks which of your installed mods have newer releases, verifies every download with SHA-256 before modifying any files, and handles installation and clean updates per platform.
+Unburger Mod Updater keeps your English localization fix mods in one place so you don't have to watch separate GitHub repos, check hashes by hand, and move files around after every update. It pulls a small catalog index, shows which installed mods have newer versions, checks SHA-256 hashes before touching any files, and handles installation per platform.
 
 <p align="center">
   <img src="docs/assets/01.png" alt="Unburger Mod Updater main catalog view" width="100%">
@@ -73,27 +73,27 @@ Instead of tracking separate GitHub repositories, checking hashes by hand, and c
 
 ## Core features
 
-- **Single-request catalog sync** — fetches `index.json` with HTTP `ETag` caching (`304 Not Modified` when nothing changed) and keeps an offline fallback copy locally.
-- **Verified downloads** — supports HTTP Range resume and verifies SHA-256 checksums before unpacking (`zip`, `7z`, `tar.zst` with path traversal checks).
-- **Local install tracking** — remembers installed versions and file manifests in SQLite so updates clean up obsolete files and interrupted installs can roll back from backup.
-- **Update alerts** — checks for updates on startup across all platforms, plus battery-friendly periodic background checks on Android via WorkManager.
-- **Interface** — English and Polish UI, dark and light themes, platform filters, and landscape-friendly modals for handheld screens.
+- **Single-request catalog sync:** fetches `index.json` with HTTP `ETag` caching (`304 Not Modified` when nothing changed) and keeps an offline copy locally.
+- **Verified downloads:** supports HTTP Range resume and checks SHA-256 checksums before unpacking (`zip`, `7z`, `tar.zst` with path traversal checks).
+- **Local install tracking:** stores installed versions and file lists in SQLite so updates clean up old files and interrupted installs can roll back from backup.
+- **Update alerts and self-updater:** checks for mod and launcher updates on startup, plus background checks on Android via WorkManager.
+- **Interface:** English and Polish UI, dark and light themes, release notes with Markdown rendering, platform filters, and landscape-friendly dialogs for handheld screens.
 
 ## Android permissions
 
-The Android build asks for permissions up front with an explanation of why each one is used:
+The Android build asks for permissions up front and explains what each one is for:
 
-- **All files access (`MANAGE_EXTERNAL_STORAGE`)** — lets the app read and write ROMs, disc images, backups, and PC game folders directly on internal storage and SD cards without slow cache copies.
-- **Notifications (`POST_NOTIFICATIONS`)** — used for periodic background checks (every 12 hours when online) when a newer release appears for a mod you already installed.
-- **Storage Access Framework (optional)** — Android restricts `/Android/data/` even with all-files access, so Switch emulator folders (Eden, Citron, Sudachi) are linked once through the system folder picker.
+- **All files access (`MANAGE_EXTERNAL_STORAGE`):** lets the app read and write ROMs, disc images, backups, and PC game folders directly on internal storage and SD cards without slow cache copies.
+- **Notifications (`POST_NOTIFICATIONS`):** used for background checks (every 12 hours when online) when a newer release comes out for an installed mod.
+- **Storage Access Framework (optional):** Android blocks direct access to `/Android/data/` even with all-files access, so Switch emulator folders (Eden, Citron, Sudachi) are linked once through the system folder picker.
 
 ## Repository layout
 
-- `crates/mod-core` — catalog schema and ETag client, downloader, archive extractor, disc/ROM/binary patchers, Switch/PC installer, SQLite state store.
-- `crates/mod-cli` — headless CLI for validating catalogs and testing installs outside the GUI.
-- `src/` and `src-tauri/` — Svelte 5 frontend and Tauri 2 desktop/Android shell.
-- `catalog/games/` — per-game catalog recipes; `.github/workflows/catalog-pages.yml` refreshes and publishes `index.json` to GitHub Pages every 6 hours.
-- `docs/` — public documentation (see [docs/adding-a-game.md](docs/adding-a-game.md)).
+- `crates/mod-core`: catalog schema and ETag client, downloader, archive extractor, disc/ROM/binary patchers, Switch/PC installer, SQLite state store.
+- `crates/mod-cli`: headless CLI for validating catalogs and testing installs outside the GUI.
+- `src/` and `src-tauri/`: Svelte 5 frontend and Tauri 2 desktop/Android shell.
+- `catalog/games/`: per-game catalog recipes; `.github/workflows/catalog-pages.yml` rebuilds and publishes `index.json` to GitHub Pages every 6 hours and after new releases.
+- `docs/`: public documentation (see [docs/adding-a-game.md](docs/adding-a-game.md)).
 
 ## Building from source
 
