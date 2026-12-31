@@ -13,9 +13,16 @@ Desktop and Android installer for English localization fix mods published on Git
   <img src="https://img.shields.io/badge/Rust-mod--core-e67e22?style=flat-square&labelColor=111318&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/Tauri-2-24c8db?style=flat-square&labelColor=111318&logo=tauri&logoColor=white" alt="Tauri 2">
   <img src="https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&labelColor=111318&logo=svelte&logoColor=white" alt="Svelte 5">
+  <a href="https://okuribito-shop.fourthwall.com/">
+    <img src="https://img.shields.io/badge/Support_Us-Shop-ff6b6b?style=flat-square&labelColor=111318" alt="Support Us">
+  </a>
 </p>
 
 Instead of tracking separate GitHub repositories, checking hashes by hand, and copying files into the right emulator or game folder after every patch, Unburger Mod Updater keeps everything in one place. It fetches a small catalog index, checks which of your installed mods have newer releases, verifies every download with SHA-256 before modifying any files, and handles installation and clean updates per platform.
+
+<p align="center">
+  <img src="docs/assets/01.png" alt="Unburger Mod Updater main catalog view" width="100%">
+</p>
 
 ## Download
 
@@ -52,6 +59,17 @@ Instead of tracking separate GitHub repositories, checking hashes by hand, and c
 | **Nintendo Switch & Switch 2** | Detects emulator layouts (Eden, Citron, Sudachi, Ryujinx, Yuzu), custom `load/` folders, and Atmosphere SD roots. Matches TitleIDs and updates only the target mod folder without removing sibling mods or user config files. Separate Switch 1 and Switch 2 emulator folders can be configured in Settings. | Windows, Linux, Android |
 | **PS1 / PSP / GBA / NDS** | Verifies source dumps, decompresses CSO images when needed, patches BIN+CUE (including multi-track audio), ISO, and ROM files (`xdelta3`, `PPF`, `BPS`, `IPS`), and writes a new patched image without overwriting the original. | Windows, Linux, Android |
 | **PC** | Copies mod files with automatic backup and rollback, applies optional verified binary patches directly inside the app, or runs native CLI patchers where required. | Windows, Linux, Android (drop-in, binary EXE patches, bundled native patchers) |
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/02.png" alt="Unburger Mod Updater mod detail view" width="100%">
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/03.png" alt="Unburger Mod Updater patching and settings view" width="100%">
+    </td>
+  </tr>
+</table>
 
 ## Core features
 

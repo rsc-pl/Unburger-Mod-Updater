@@ -17,6 +17,7 @@
     isAndroidSafAvailable,
     safConfigureBackgroundChecks,
     safInstallApk,
+    safOpenExternalUrl,
   } from "./lib/androidSaf";
   import { DEFAULT_CATALOG_URL } from "./lib/config";
   import { detectInitialLocale, formatUpdatesBanner, t, type Locale } from "./lib/i18n";
@@ -34,7 +35,7 @@
     os: "linux",
     arch: "x86_64",
     host_key: "linux-x64",
-    app_version: "0.1.0",
+    app_version: "0.1.1",
     is_android: false,
   });
 
@@ -107,6 +108,22 @@
     await tick();
     if (typeof window !== "undefined") {
       window.scrollTo({ top: savedScrollY, behavior: "instant" as ScrollBehavior });
+    }
+  }
+
+  const SUPPORT_URL = "https://okuribito-shop.fourthwall.com/";
+
+  async function openSupportLink() {
+    if (isAndroidSafAvailable()) {
+      const res = safOpenExternalUrl(SUPPORT_URL);
+      if (res.ok) return;
+    }
+    try {
+      await invoke("open_external_url", { url: SUPPORT_URL });
+    } catch {
+      if (typeof window !== "undefined") {
+        window.open(SUPPORT_URL, "_blank", "noopener,noreferrer");
+      }
     }
   }
 
@@ -431,6 +448,23 @@
                 : t(locale, "syncFresh")}
           </span>
         {/if}
+        <button
+          type="button"
+          onclick={openSupportLink}
+          title={t(locale, "supportUs")}
+          class="neo-btn neo-btn-dark-border px-2.5 py-1.5 text-xs bg-[var(--accent-coral)] text-[#111318] inline-flex items-center gap-1.5"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            class="w-3.5 h-3.5 fill-current shrink-0"
+            aria-hidden="true"
+          >
+            <path
+              d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
+            />
+          </svg>
+          <span>{t(locale, "supportUs")}</span>
+        </button>
         <button
           type="button"
           onclick={toggleQuickLocale}

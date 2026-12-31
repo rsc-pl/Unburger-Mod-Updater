@@ -337,6 +337,30 @@ class SafBridge(private val activity: MainActivity) {
   fun getNativeLibDir(): String = activity.applicationInfo.nativeLibraryDir ?: ""
 
   @JavascriptInterface
+  fun openExternalUrl(url: String): String {
+    return try {
+      if (!url.startsWith("https://") && !url.startsWith("http://")) {
+        return JSONObject().apply {
+          put("ok", false)
+          put("error", "Invalid URL scheme")
+        }.toString()
+      }
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      activity.runOnUiThread {
+        activity.startActivity(intent)
+      }
+      JSONObject().apply { put("ok", true) }.toString()
+    } catch (e: Exception) {
+      JSONObject().apply {
+        put("ok", false)
+        put("error", e.message ?: e.javaClass.simpleName)
+      }.toString()
+    }
+  }
+
+  @JavascriptInterface
   fun installApk(apkAbsPath: String): String {
     return try {
       val apkFile = File(apkAbsPath)

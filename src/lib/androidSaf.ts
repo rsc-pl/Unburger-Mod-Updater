@@ -72,6 +72,7 @@ export interface SafProgressPayload {
 interface NativeSafBridge {
   isAvailable(): boolean;
   getNativeLibDir(): string;
+  openExternalUrl(url: string): string;
   installApk(apkAbsPath: string): string;
   getPermissionStatus(): string;
   requestAllFilesPermission(callbackId: string): void;
@@ -256,6 +257,18 @@ export function safCheckExpectedFiles(
   return callNative((b, id) =>
     b.checkExpectedFiles(id, treeUri, JSON.stringify(requiredFiles))
   );
+}
+
+export function safOpenExternalUrl(url: string): SafSimpleResult {
+  const bridge = typeof window !== "undefined" ? window.UnburgerSaf : undefined;
+  if (!bridge?.openExternalUrl) {
+    return { ok: false, error: "Android external URL bridge unavailable." };
+  }
+  try {
+    return JSON.parse(bridge.openExternalUrl(url)) as SafSimpleResult;
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
 }
 
 export function safInstallApk(apkAbsPath: string): SafSimpleResult {
