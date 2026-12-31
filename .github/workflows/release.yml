@@ -21,6 +21,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: verify
       - name: Install Linux Tauri dependencies
         run: |
           sudo apt-get update
@@ -40,6 +43,9 @@ jobs:
           node-version: "22"
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-release
       - name: Install Linux Tauri dependencies
         run: |
           sudo apt-get update
@@ -68,6 +74,9 @@ jobs:
           node-version: "22"
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
       - run: npm ci
       - name: Build Windows release binary and run leak check
         shell: pwsh
@@ -119,6 +128,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-arm64
       - run: npm ci
       - name: Decode generic keystore if configured
         env:
