@@ -35,7 +35,7 @@
     os: "linux",
     arch: "x86_64",
     host_key: "linux-x64",
-    app_version: "0.1.2",
+    app_version: "0.1.3",
     is_android: false,
   });
 
