@@ -41,7 +41,7 @@
     os: "linux",
     arch: "x86_64",
     host_key: "linux-x64",
-    app_version: "0.2.0",
+    app_version: "0.2.1",
     is_android: false,
   });
 
@@ -273,8 +273,11 @@
     }
   }
 
+  const RESUME_RECHECK_MS = 5 * 60 * 1000;
+  let lastSyncAtMs = 0;
+
   async function syncNow(notifyOnUpdates = false) {
-    if (!catalogUrl.trim()) return;
+    if (!catalogUrl.trim() || syncing) return;
     syncing = true;
     syncError = null;
     try {
@@ -285,6 +288,7 @@
       installations = payload.installations;
       updates = payload.updates;
       syncState = payload.offline ? "offline" : payload.from_cache ? "cached" : "fresh";
+      lastSyncAtMs = Date.now();
       if (notifyOnUpdates && payload.updates.available_count > 0) {
         await notifyStartupUpdates(payload.updates.available_count);
       }
@@ -292,6 +296,20 @@
       syncError = String(err);
     } finally {
       syncing = false;
+    }
+  }
+
+  function handleResumeOrOnline() {
+    if (!catalogUrl.trim() || syncing) return;
+    const isOfflineBefore = syncState === "offline";
+    if (isOfflineBefore || Date.now() - lastSyncAtMs >= RESUME_RECHECK_MS) {
+      void syncNow(false);
+    }
+  }
+
+  function handleVisibilityChange() {
+    if (document.visibilityState === "visible") {
+      handleResumeOrOnline();
     }
   }
 
@@ -498,7 +516,8 @@
   });
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={handleWindowKeydown} ononline={handleResumeOrOnline} />
+<svelte:document onvisibilitychange={handleVisibilityChange} />
 
 <div class="min-h-screen flex flex-col pb-16 sm:pb-6">
   <div class="max-w-6xl w-full mx-auto p-3 sm:p-5 flex flex-col gap-4 flex-1">

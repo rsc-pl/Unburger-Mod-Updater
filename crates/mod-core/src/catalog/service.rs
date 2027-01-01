@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use reqwest::header::{ETAG, IF_NONE_MATCH};
+use reqwest::header::{CACHE_CONTROL, ETAG, IF_NONE_MATCH};
 use reqwest::StatusCode;
 
 use crate::catalog::schema::{validate_catalog, CatalogIndex};
@@ -40,7 +40,10 @@ impl CatalogService {
         let cached = store.load_catalog_cache()?;
         let cached_for_url = cached.filter(|c| c.catalog_url == catalog_url);
 
-        let mut req = self.client.get(catalog_url);
+        let mut req = self
+            .client
+            .get(catalog_url)
+            .header(CACHE_CONTROL, "no-cache");
         if let Some(ref entry) = cached_for_url
             && let Some(ref etag) = entry.etag
         {

@@ -255,15 +255,23 @@ class MainActivity : TauriActivity() {
   }
 
   internal fun deliverJsCallback(callbackId: String, jsonPayload: String) {
+    if (isDestroyed || isFinishing) return
     val quotedId = JSONObject.quote(callbackId)
     val quotedPayload = JSONObject.quote(jsonPayload)
     val script = "window.__unburgerSafResolve && window.__unburgerSafResolve($quotedId, $quotedPayload);"
     runOnUiThread {
-      webViewRef?.evaluateJavascript(script, null)
+      if (!isDestroyed && !isFinishing) {
+        try {
+          webViewRef?.evaluateJavascript(script, null)
+        } catch (_: Throwable) {
+          // Ignore if WebView was detached mid-callback.
+        }
+      }
     }
   }
 
   internal fun deliverJsProgress(callbackId: String, current: Int, total: Int, detail: String) {
+    if (isDestroyed || isFinishing) return
     val quotedId = JSONObject.quote(callbackId)
     val payload = JSONObject().apply {
       put("current", current)
@@ -273,7 +281,13 @@ class MainActivity : TauriActivity() {
     val quotedPayload = JSONObject.quote(payload)
     val script = "window.__unburgerSafProgress && window.__unburgerSafProgress($quotedId, $quotedPayload);"
     runOnUiThread {
-      webViewRef?.evaluateJavascript(script, null)
+      if (!isDestroyed && !isFinishing) {
+        try {
+          webViewRef?.evaluateJavascript(script, null)
+        } catch (_: Throwable) {
+          // Ignore if WebView was detached mid-progress.
+        }
+      }
     }
   }
 
@@ -1076,7 +1090,8 @@ class SafBridge(private val activity: MainActivity) {
         val modsArr = JSONArray()
         var defaultProfile = ""
 
-        // 1. Scan Yuzu / Eden / Citron / Sudachi saves under nand/user/save/0000000000000000/<profile>/<TitleID>
+        // Phase 1: enumerate top-level save and mod targets so we can report accurate scan progress.
+        val saveJobs = mutableListOf<Pair<DocEntry, DocEntry>>()
         val nandDir = childMap["nand"]
         if (nandDir != null && nandDir.isDir) {
           val userDir = findChild(treeUri, nandDir.docId, "user")
@@ -1108,60 +1123,14 @@ class SafBridge(private val activity: MainActivity) {
             } else {
               profileDirs
             }
-
-            val seenTids = HashSet<String>()
-            val hashPrefs = activity.getSharedPreferences("unburger_sync_save_hashes", Context.MODE_PRIVATE)
-            val hashEditor = hashPrefs.edit()
-            var hashDirty = false
             for ((pEntry, _, tidDirs) in selectedProfiles) {
               for (tidDir in tidDirs) {
-                val tid = tidDir.name.uppercase(Locale.US)
-                if (seenTids.contains(tid)) continue
-                val walked = walkDocFiles(treeUri, tidDir.docId, "")
-                if (walked.isEmpty()) continue
-                seenTids.add(tid)
-                val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
-                var totalBytes = 0L
-                var latestMs = tidDir.lastModified
-                for (f in sorted) {
-                  totalBytes += f.size
-                  if (f.lastModified > latestMs) latestMs = f.lastModified
-                }
-                val relPath = "nand/user/save/0000000000000000/${pEntry.name}/${tidDir.name}"
-                val cacheKey = "v2|$treeUriStr|$relPath|${sorted.size}|$totalBytes|$latestMs"
-                val cachedHash = hashPrefs.getString(cacheKey, null)
-                val sha256 = if (!cachedHash.isNullOrEmpty()) {
-                  cachedHash
-                } else {
-                  val computed = if (totalBytes <= 64L * 1024L * 1024L) {
-                    computeDocFilesContentSha256(treeUri, sorted)
-                  } else {
-                    computeDocFilesManifestSha256(sorted)
-                  }
-                  hashEditor.putString(cacheKey, computed)
-                  hashDirty = true
-                  computed
-                }
-                savesArr.put(JSONObject().apply {
-                  put("id", tid)
-                  put("title_id", tid)
-                  put("rel_path", relPath)
-                  put("profile_id", pEntry.name)
-                  put("size_bytes", totalBytes)
-                  put("file_count", sorted.size)
-                  put("last_modified_ms", latestMs)
-                  put("sha256", sha256)
-                  put("source_root", treeUriStr)
-                })
+                saveJobs.add(Pair(pEntry, tidDir))
               }
-            }
-            if (hashDirty) {
-              hashEditor.apply()
             }
           }
         }
 
-        // 2. Scan all mods (metadata-only manifest digest for fast scans)
         val modBaseInfo: Pair<DocEntry?, Pair<String, Boolean>> = when (layout) {
           "yuzu_family" -> Pair(childMap["load"], Pair("load", true))
           "ryujinx_family" -> {
@@ -1178,6 +1147,7 @@ class SafBridge(private val activity: MainActivity) {
         val modBaseEntry = modBaseInfo.first
         val modBasePrefix = modBaseInfo.second.first
         val nestedModFolders = modBaseInfo.second.second
+        val modJobs = mutableListOf<Triple<DocEntry, DocEntry?, String>>()
         if (modBaseEntry != null && modBaseEntry.isDir) {
           for (tidDir in listChildren(treeUri, modBaseEntry.docId)) {
             if (!tidDir.isDir || !isTitleId(tidDir.name)) continue
@@ -1185,33 +1155,115 @@ class SafBridge(private val activity: MainActivity) {
             if (nestedModFolders) {
               for (modDir in listChildren(treeUri, tidDir.docId)) {
                 if (!modDir.isDir || modDir.name.startsWith(".")) continue
-                val walked = walkDocFiles(treeUri, modDir.docId, "")
-                if (walked.isEmpty()) continue
-                val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
-                var totalBytes = 0L
-                var latestMs = modDir.lastModified
-                for (f in sorted) {
-                  totalBytes += f.size
-                  if (f.lastModified > latestMs) latestMs = f.lastModified
-                }
-                val sha256 = computeDocFilesManifestSha256(sorted)
-                val relPath = if (modBasePrefix.isEmpty()) {
-                  "${tidDir.name}/${modDir.name}"
-                } else {
-                  "$modBasePrefix/${tidDir.name}/${modDir.name}"
-                }
-                modsArr.put(JSONObject().apply {
-                  put("id", "$tid/${modDir.name}")
-                  put("title_id", tid)
-                  put("mod_name", modDir.name)
-                  put("rel_path", relPath)
-                  put("size_bytes", totalBytes)
-                  put("file_count", sorted.size)
-                  put("last_modified_ms", latestMs)
-                  put("sha256", sha256)
-                  put("source_root", treeUriStr)
-                })
+                modJobs.add(Triple(tidDir, modDir, tid))
               }
+            } else {
+              modJobs.add(Triple(tidDir, null, tid))
+            }
+          }
+        }
+
+        val totalWork = saveJobs.size + modJobs.size
+        var doneWork = 0
+        var lastNotifyMs = 0L
+        fun notifyScanProgress(detail: String, force: Boolean = false) {
+          val now = System.currentTimeMillis()
+          if (force || doneWork == 1 || doneWork == totalWork || now - lastNotifyMs >= 90L) {
+            lastNotifyMs = now
+            activity.deliverJsProgress(callbackId, doneWork, totalWork, detail)
+          }
+        }
+        if (totalWork > 0) {
+          notifyScanProgress("saves", force = true)
+        }
+
+        // Phase 2: scan saves with persistent hash cache and per-folder error isolation.
+        val seenTids = HashSet<String>()
+        val hashPrefs = activity.getSharedPreferences("unburger_sync_save_hashes", Context.MODE_PRIVATE)
+        val hashEditor = hashPrefs.edit()
+        var hashDirty = false
+        for ((pEntry, tidDir) in saveJobs) {
+          val tid = tidDir.name.uppercase(Locale.US)
+          doneWork += 1
+          notifyScanProgress("save:$tid")
+          if (seenTids.contains(tid)) continue
+          try {
+            val walked = walkDocFiles(treeUri, tidDir.docId, "")
+            if (walked.isEmpty()) continue
+            seenTids.add(tid)
+            val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+            var totalBytes = 0L
+            var latestMs = tidDir.lastModified
+            for (f in sorted) {
+              totalBytes += f.size
+              if (f.lastModified > latestMs) latestMs = f.lastModified
+            }
+            val relPath = "nand/user/save/0000000000000000/${pEntry.name}/${tidDir.name}"
+            val cacheKey = "v2|$treeUriStr|$relPath|${sorted.size}|$totalBytes|$latestMs"
+            val cachedHash = hashPrefs.getString(cacheKey, null)
+            val sha256 = if (!cachedHash.isNullOrEmpty()) {
+              cachedHash
+            } else {
+              val computed = if (totalBytes <= 64L * 1024L * 1024L) {
+                computeDocFilesContentSha256(treeUri, sorted)
+              } else {
+                computeDocFilesManifestSha256(sorted)
+              }
+              hashEditor.putString(cacheKey, computed)
+              hashDirty = true
+              computed
+            }
+            savesArr.put(JSONObject().apply {
+              put("id", tid)
+              put("title_id", tid)
+              put("rel_path", relPath)
+              put("profile_id", pEntry.name)
+              put("size_bytes", totalBytes)
+              put("file_count", sorted.size)
+              put("last_modified_ms", latestMs)
+              put("sha256", sha256)
+              put("source_root", treeUriStr)
+            })
+          } catch (_: Throwable) {
+            // Skip unreadable save folder without aborting the rest of the scan.
+          }
+        }
+        if (hashDirty) {
+          hashEditor.apply()
+        }
+
+        // Phase 3: scan mods (metadata-only manifest digest) with per-folder error isolation.
+        for ((tidDir, modDir, tid) in modJobs) {
+          doneWork += 1
+          notifyScanProgress(if (modDir != null) "mod:${modDir.name}" else "mod:$tid")
+          try {
+            if (modDir != null) {
+              val walked = walkDocFiles(treeUri, modDir.docId, "")
+              if (walked.isEmpty()) continue
+              val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+              var totalBytes = 0L
+              var latestMs = modDir.lastModified
+              for (f in sorted) {
+                totalBytes += f.size
+                if (f.lastModified > latestMs) latestMs = f.lastModified
+              }
+              val sha256 = computeDocFilesManifestSha256(sorted)
+              val relPath = if (modBasePrefix.isEmpty()) {
+                "${tidDir.name}/${modDir.name}"
+              } else {
+                "$modBasePrefix/${tidDir.name}/${modDir.name}"
+              }
+              modsArr.put(JSONObject().apply {
+                put("id", "$tid/${modDir.name}")
+                put("title_id", tid)
+                put("mod_name", modDir.name)
+                put("rel_path", relPath)
+                put("size_bytes", totalBytes)
+                put("file_count", sorted.size)
+                put("last_modified_ms", latestMs)
+                put("sha256", sha256)
+                put("source_root", treeUriStr)
+              })
             } else {
               val walked = walkDocFiles(treeUri, tidDir.docId, "")
               if (walked.isEmpty()) continue
@@ -1236,6 +1288,8 @@ class SafBridge(private val activity: MainActivity) {
                 put("source_root", treeUriStr)
               })
             }
+          } catch (_: Throwable) {
+            // Skip unreadable mod folder without aborting the rest of the scan.
           }
         }
 
@@ -1248,8 +1302,13 @@ class SafBridge(private val activity: MainActivity) {
           put("mods", modsArr)
         }
         activity.deliverJsCallback(callbackId, res.toString())
-      } catch (e: Exception) {
-        deliverError(callbackId, e)
+      } catch (t: Throwable) {
+        val msg = t.message ?: t.javaClass.simpleName
+        val err = JSONObject().apply {
+          put("ok", false)
+          put("error", msg)
+        }
+        activity.deliverJsCallback(callbackId, err.toString())
       }
     }
   }

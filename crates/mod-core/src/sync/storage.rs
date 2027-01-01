@@ -20,7 +20,7 @@ use super::protocol::{
     SwitchProfileInfo, SyncBackupRecord, SyncCompareStatus, SyncItem, SyncItemComparison, SyncKind,
     SETTING_SAVE_HASH_CACHE,
 };
-use super::titles::{builtin_switch_title, load_persisted_title_cache};
+use super::titles::builtin_switch_title;
 
 const MAX_CONTENT_HASH_BYTES: u64 = 64 * 1024 * 1024;
 const RYUJINX_EXTRADATA_SIZE: usize = 0x4000;
@@ -34,8 +34,7 @@ pub struct DirStats {
     pub sha256: String,
 }
 
-/// Build a TitleID -> Game Title lookup map from the locally cached catalog index
-/// and any previously resolved Switch TitleDB cache entries in SQLite.
+/// Build a TitleID -> Game Title lookup map from the locally cached catalog index.
 pub fn build_catalog_title_map(store: &StateStore) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     if let Ok(Some(cache)) = store.load_catalog_cache()
@@ -53,9 +52,6 @@ pub fn build_catalog_title_map(store: &StateStore) -> BTreeMap<String, String> {
                 }
             }
         }
-    }
-    for (tid, name) in load_persisted_title_cache(store) {
-        map.entry(tid).or_insert(name);
     }
     map
 }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -11,22 +11,22 @@ use mod_core::error::{CoreError, Result as CoreResult};
 use mod_core::state::StateStore;
 use mod_core::sync::{
     apply_zip_to_directory, apply_zip_to_directory_with_progress, build_catalog_title_map,
-    build_sync_item_from_dir, compare_item_lists, constant_time_eq, create_sync_backup,
-    delete_sync_backup, detect_local_lan_ips, fetch_peer_inventory, fetch_remote_switch_titles,
+    build_sync_item_from_dir, builtin_switch_title, compare_item_lists, constant_time_eq,
+    create_sync_backup, delete_sync_backup, detect_local_lan_ips, fetch_peer_inventory,
     generate_auth_token, generate_japanese_name, generate_pairing_pin, is_profile_hex,
     list_switch_profiles, list_sync_backups, load_configured_sync_port, load_or_create_identity,
-    load_paired_peers, load_preferred_profile, load_save_hash_cache, merge_persisted_title_cache,
-    pack_directory_to_zip, pack_directory_to_zip_with_progress, pair_with_peer,
-    prepare_restore_backup_for_saf, pull_zip_from_peer_with_progress,
-    push_zip_to_peer_with_progress, remove_paired_peer, resolve_desktop_target_dir,
-    resolve_game_name, restore_sync_backup_desktop, safe_backup_slug, save_save_hash_cache,
-    scan_switch_mods_in_roots, scan_switch_saves_in_roots_cached, snapshot_discovered_peers,
-    spawn_lan_discovery, start_sync_server, unpack_zip_safely, unpack_zip_safely_with_progress,
-    upsert_paired_peer, BoxFuture, DeviceIdentity, DiscoveredPeer, IncomingZipRequest, PairRequest,
-    PairResponse, PairedPeer, PreparedOutgoingZip, ServerInfoResponse, SwitchProfileInfo,
-    SyncBackupRecord, SyncConflictInfo, SyncInventory, SyncItem, SyncItemComparison, SyncKind,
-    SyncServerBackend, SyncTransferResult, SETTING_CUSTOM_MOD_DIR, SETTING_CUSTOM_SAVE_DIR,
-    SETTING_DEVICE_NAME, SETTING_PREFERRED_PROFILE, SETTING_SYNC_PORT, SYNC_DEFAULT_PORT,
+    load_paired_peers, load_preferred_profile, load_save_hash_cache, pack_directory_to_zip,
+    pack_directory_to_zip_with_progress, pair_with_peer, prepare_restore_backup_for_saf,
+    pull_zip_from_peer_with_progress, push_zip_to_peer_with_progress, remove_paired_peer,
+    resolve_desktop_target_dir, resolve_game_name, restore_sync_backup_desktop, safe_backup_slug,
+    save_save_hash_cache, scan_switch_mods_in_roots, scan_switch_saves_in_roots_cached,
+    snapshot_discovered_peers, spawn_lan_discovery, start_sync_server, unpack_zip_safely,
+    unpack_zip_safely_with_progress, upsert_paired_peer, BoxFuture, DeviceIdentity, DiscoveredPeer,
+    IncomingZipRequest, PairRequest, PairResponse, PairedPeer, PreparedOutgoingZip,
+    ServerInfoResponse, SwitchProfileInfo, SyncBackupRecord, SyncConflictInfo, SyncInventory,
+    SyncItem, SyncItemComparison, SyncKind, SyncServerBackend, SyncTransferResult,
+    SETTING_CUSTOM_MOD_DIR, SETTING_CUSTOM_SAVE_DIR, SETTING_DEVICE_NAME,
+    SETTING_PREFERRED_PROFILE, SETTING_SYNC_PORT, SYNC_DEFAULT_PORT,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -202,7 +202,6 @@ pub struct SyncRuntime {
     desktop_cache: Arc<RwLock<Option<CachedDesktopInventory>>>,
     saf_snapshot: Arc<RwLock<AndroidSafSnapshot>>,
     pending_saf_ops: PendingSafOpMap,
-    attempted_title_lookups: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Default for SyncRuntime {
@@ -224,7 +223,6 @@ impl SyncRuntime {
             desktop_cache: Arc::new(RwLock::new(None)),
             saf_snapshot: Arc::new(RwLock::new(AndroidSafSnapshot::default())),
             pending_saf_ops: Arc::new(Mutex::new(HashMap::new())),
-            attempted_title_lookups: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -643,88 +641,19 @@ fn get_combined_inventory(
     Ok((saves, mods, configured_roots, profiles))
 }
 
-fn apply_resolved_titles_to_items(items: &mut [SyncItem], resolved: &BTreeMap<String, String>) -> bool {
-    let mut changed = false;
+fn enrich_item_titles_offline(items: &mut [SyncItem], catalog_titles: &BTreeMap<String, String>) {
     for item in items {
-        if item.game_name.starts_with("Switch Title ")
-            && let Some(name) = resolved.get(&item.title_id.to_ascii_uppercase())
-            && !name.is_empty()
-        {
-            item.game_name = name.clone();
-            changed = true;
-        }
-    }
-    changed
-}
-
-/// Resolve any remaining `"Switch Title <TID>"` names in the background without blocking UI or scans.
-fn spawn_background_title_resolver(
-    app: AppHandle,
-    db_path: PathBuf,
-    desktop_cache: Arc<RwLock<Option<CachedDesktopInventory>>>,
-    saf_snapshot: Arc<RwLock<AndroidSafSnapshot>>,
-    attempted: Arc<Mutex<HashSet<String>>>,
-    candidate_tids: Vec<String>,
-) {
-    let to_fetch: Vec<String> = {
-        let Ok(mut guard) = attempted.lock() else {
-            return;
-        };
-        let mut out = Vec::new();
-        for tid in candidate_tids {
-            let up = tid.trim().to_ascii_uppercase();
-            if is_valid_switch_title_id(&up) && guard.insert(up.clone()) {
-                out.push(up);
-            }
-        }
-        out
-    };
-
-    if to_fetch.is_empty() {
-        return;
-    }
-
-    tokio::spawn(async move {
-        let resolved = fetch_remote_switch_titles(&to_fetch).await;
-        if resolved.is_empty() {
-            return;
-        }
-        let db_for_save = db_path.clone();
-        let resolved_for_save = resolved.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(store) = StateStore::open(&db_for_save) {
-                let _ = merge_persisted_title_cache(&store, &resolved_for_save);
-            }
-        })
-        .await;
-
-        let mut any_updated = false;
-        if let Ok(mut guard) = desktop_cache.write()
-            && let Some(cached) = guard.as_mut()
-        {
-            any_updated |= apply_resolved_titles_to_items(&mut cached.saves, &resolved);
-            any_updated |= apply_resolved_titles_to_items(&mut cached.mods, &resolved);
-        }
-        if let Ok(mut guard) = saf_snapshot.write() {
-            any_updated |= apply_resolved_titles_to_items(&mut guard.saves, &resolved);
-            any_updated |= apply_resolved_titles_to_items(&mut guard.mods, &resolved);
-        }
-        if any_updated || !resolved.is_empty() {
-            let _ = app.emit("sync://titles-resolved", ());
-        }
-    });
-}
-
-fn collect_unresolved_tids(lists: &[&[SyncItem]]) -> Vec<String> {
-    let mut out = Vec::new();
-    for list in lists {
-        for item in *list {
-            if item.game_name.starts_with("Switch Title ") {
-                out.push(item.title_id.clone());
+        if item.game_name.starts_with("Switch Title ") {
+            let tid = item.title_id.to_ascii_uppercase();
+            if let Some(name) = catalog_titles.get(&tid)
+                && !name.is_empty()
+            {
+                item.game_name = name.clone();
+            } else if let Some(name) = builtin_switch_title(&tid) {
+                item.game_name = name.to_string();
             }
         }
     }
-    out
 }
 
 struct TauriSyncBackend {
@@ -1504,112 +1433,98 @@ pub async fn sync_list_local_inventory(
     .await
     .map_err(|e| e.to_string())??;
 
-    let unresolved = collect_unresolved_tids(&[&payload.saves, &payload.mods]);
-    if !unresolved.is_empty() {
-        spawn_background_title_resolver(
-            app,
-            db_path,
-            rt.desktop_cache.clone(),
-            rt.saf_snapshot.clone(),
-            rt.attempted_title_lookups.clone(),
-            unresolved,
-        );
-    }
-
     Ok(payload)
 }
 
 #[tauri::command]
-pub fn sync_set_android_saf_inventory(
+pub async fn sync_set_android_saf_inventory(
     app: AppHandle,
     rt: State<'_, SyncRuntime>,
     input: AndroidSafInventoryInput,
 ) -> std::result::Result<SyncLocalInventoryPayload, String> {
     let (db_path, _, _) = app_paths(&app)?;
-    let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
-    let title_map: BTreeMap<String, String> = build_catalog_title_map(&store);
+    let desk_cache = rt.desktop_cache.clone();
+    let saf_snap = rt.saf_snapshot.clone();
+    let db_for_task = db_path.clone();
 
-    let saves: Vec<SyncItem> = input
-        .saves
-        .into_iter()
-        .map(|raw| {
-            let tid = raw.title_id.to_ascii_uppercase();
-            SyncItem {
-                id: tid.clone(),
-                title_id: tid.clone(),
-                game_name: resolve_game_name(&tid, &title_map, None),
-                mod_name: None,
-                kind: SyncKind::Save,
-                last_modified: format_ms_rfc3339(raw.last_modified_ms),
-                last_modified_ms: raw.last_modified_ms,
-                size_bytes: raw.size_bytes,
-                file_count: raw.file_count,
-                sha256: raw.sha256,
-                source_root: raw.source_root,
-                rel_path: raw.rel_path,
-                local_path: None,
-                profile_id: raw.profile_id,
-            }
+    let payload = tokio::task::spawn_blocking(move || {
+        let store = StateStore::open(&db_for_task).map_err(|e| e.to_string())?;
+        let title_map: BTreeMap<String, String> = build_catalog_title_map(&store);
+
+        let saves: Vec<SyncItem> = input
+            .saves
+            .into_iter()
+            .map(|raw| {
+                let tid = raw.title_id.to_ascii_uppercase();
+                SyncItem {
+                    id: tid.clone(),
+                    title_id: tid.clone(),
+                    game_name: resolve_game_name(&tid, &title_map, None),
+                    mod_name: None,
+                    kind: SyncKind::Save,
+                    last_modified: format_ms_rfc3339(raw.last_modified_ms),
+                    last_modified_ms: raw.last_modified_ms,
+                    size_bytes: raw.size_bytes,
+                    file_count: raw.file_count,
+                    sha256: raw.sha256,
+                    source_root: raw.source_root,
+                    rel_path: raw.rel_path,
+                    local_path: None,
+                    profile_id: raw.profile_id,
+                }
+            })
+            .collect();
+
+        let mods: Vec<SyncItem> = input
+            .mods
+            .into_iter()
+            .map(|raw| {
+                let tid = raw.title_id.to_ascii_uppercase();
+                SyncItem {
+                    id: raw.id,
+                    title_id: tid.clone(),
+                    game_name: resolve_game_name(&tid, &title_map, None),
+                    mod_name: raw.mod_name,
+                    kind: SyncKind::Mod,
+                    last_modified: format_ms_rfc3339(raw.last_modified_ms),
+                    last_modified_ms: raw.last_modified_ms,
+                    size_bytes: raw.size_bytes,
+                    file_count: raw.file_count,
+                    sha256: raw.sha256,
+                    source_root: raw.source_root,
+                    rel_path: raw.rel_path,
+                    local_path: None,
+                    profile_id: None,
+                }
+            })
+            .collect();
+
+        if let Ok(mut guard) = saf_snap.write() {
+            *guard = AndroidSafSnapshot {
+                saves,
+                mods,
+                profiles: input.profiles,
+                default_tree_uri: input.default_tree_uri,
+                default_profile: input.default_profile,
+                default_layout: input.default_layout,
+            };
+        }
+
+        let (all_saves, all_mods, configured_roots, detected_profiles) =
+            get_combined_inventory(&store, &desk_cache, &saf_snap, false)
+                .map_err(|e| e.to_string())?;
+
+        Ok::<_, String>(SyncLocalInventoryPayload {
+            saves: all_saves,
+            mods: all_mods,
+            configured_roots,
+            detected_profiles,
         })
-        .collect();
-
-    let mods: Vec<SyncItem> = input
-        .mods
-        .into_iter()
-        .map(|raw| {
-            let tid = raw.title_id.to_ascii_uppercase();
-            SyncItem {
-                id: raw.id,
-                title_id: tid.clone(),
-                game_name: resolve_game_name(&tid, &title_map, None),
-                mod_name: raw.mod_name,
-                kind: SyncKind::Mod,
-                last_modified: format_ms_rfc3339(raw.last_modified_ms),
-                last_modified_ms: raw.last_modified_ms,
-                size_bytes: raw.size_bytes,
-                file_count: raw.file_count,
-                sha256: raw.sha256,
-                source_root: raw.source_root,
-                rel_path: raw.rel_path,
-                local_path: None,
-                profile_id: None,
-            }
-        })
-        .collect();
-
-    if let Ok(mut guard) = rt.saf_snapshot.write() {
-        *guard = AndroidSafSnapshot {
-            saves,
-            mods,
-            profiles: input.profiles,
-            default_tree_uri: input.default_tree_uri,
-            default_profile: input.default_profile,
-            default_layout: input.default_layout,
-        };
-    }
-
-    let (all_saves, all_mods, configured_roots, detected_profiles) =
-        get_combined_inventory(&store, &rt.desktop_cache, &rt.saf_snapshot, false)
-            .map_err(|e| e.to_string())?;
-
-    let unresolved = collect_unresolved_tids(&[&all_saves, &all_mods]);
-    if !unresolved.is_empty() {
-        spawn_background_title_resolver(
-            app,
-            db_path,
-            rt.desktop_cache.clone(),
-            rt.saf_snapshot.clone(),
-            rt.attempted_title_lookups.clone(),
-            unresolved,
-        );
-    }
-
-    Ok(SyncLocalInventoryPayload {
-        saves: all_saves,
-        mods: all_mods,
-        configured_roots,
-        detected_profiles,
     })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    Ok(payload)
 }
 
 /// Immediately record a single Android SAF item into `saf_snapshot` from its unpacked staging dir
@@ -1720,25 +1635,8 @@ pub async fn sync_fetch_peer_comparison(
     .await
     .map_err(|e| e.to_string())??;
 
-    apply_resolved_titles_to_items(&mut remote_inv.saves, &title_map);
-    apply_resolved_titles_to_items(&mut remote_inv.mods, &title_map);
-
-    let unresolved = collect_unresolved_tids(&[
-        &local_saves,
-        &local_mods,
-        &remote_inv.saves,
-        &remote_inv.mods,
-    ]);
-    if !unresolved.is_empty() {
-        spawn_background_title_resolver(
-            app,
-            db_path,
-            rt.desktop_cache.clone(),
-            rt.saf_snapshot.clone(),
-            rt.attempted_title_lookups.clone(),
-            unresolved,
-        );
-    }
+    enrich_item_titles_offline(&mut remote_inv.saves, &title_map);
+    enrich_item_titles_offline(&mut remote_inv.mods, &title_map);
 
     let saves = compare_item_lists(&local_saves, &remote_inv.saves);
     let mods = compare_item_lists(&local_mods, &remote_inv.mods);

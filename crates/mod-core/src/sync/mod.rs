@@ -40,10 +40,7 @@ pub use storage::{
     scan_switch_saves_in_roots_cached, unpack_zip_safely, unpack_zip_safely_with_progress,
     DirStats,
 };
-pub use titles::{
-    builtin_switch_title, clean_switch_title, fetch_remote_switch_titles,
-    load_persisted_title_cache, merge_persisted_title_cache, SETTING_SWITCH_TITLE_CACHE,
-};
+pub use titles::{builtin_switch_title, clean_switch_title};
 
 #[cfg(test)]
 mod tests {
@@ -275,7 +272,7 @@ mod tests {
 
         // Ryujinx layout with extraData0
         let ryu = dir.path().join("ryujinx");
-        let tid_smt = "0100D8701881C000";
+        let tid_smt = "010069C01AB82000";
         let ryu_slot = ryu.join("bis/user/save/0000000000000001");
         fs::create_dir_all(ryu_slot.join("0")).unwrap();
         fs::write(ryu_slot.join("0/SysSave"), b"ryu-save").unwrap();
@@ -517,5 +514,22 @@ mod tests {
         let stats_b = compute_mod_dir_stats(&mod_b).unwrap();
         assert_eq!(stats_a.sha256, stats_b.sha256);
         assert_eq!(stats_a.file_count, stats_b.file_count);
+    }
+
+    #[test]
+    fn embedded_switch_titledb_resolves_titles_offline() {
+        assert_eq!(builtin_switch_title("010074F013262000"), Some("Xenoblade 3"));
+        assert_eq!(
+            builtin_switch_title("010065301A2E0000"),
+            Some("Star Ocean: The Second Story R")
+        );
+        assert_eq!(
+            builtin_switch_title("010069401ADB8000"),
+            Some("Unicorn Overlord")
+        );
+        assert_eq!(
+            builtin_switch_title("0100F2C0115B6000"),
+            Some("The Legend of Zelda: Tears of the Kingdom")
+        );
     }
 }

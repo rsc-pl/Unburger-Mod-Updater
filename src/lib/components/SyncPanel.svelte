@@ -94,6 +94,13 @@
   let autoConnectedOnce = false;
   let transferModalError = $state<string | null>(null);
   let transferProgress = $state<SyncTransferProgressEvent | null>(null);
+  let scanProgress = $state<{ current: number; total: number; detail: string } | null>(null);
+  let scanInFlight = false;
+  const scanPct = $derived(
+    scanProgress && scanProgress.total > 0
+      ? Math.min(100, Math.round((scanProgress.current * 100) / scanProgress.total))
+      : null
+  );
 
   const hasConfiguredEmulator = $derived(
     configuredRoots.length > 0 ||
@@ -129,10 +136,21 @@
   let showBatchPreview = $state(false);
   let pendingRestore = $state<SyncBackupRecord | null>(null);
 
+  const unpairedDiscovered = $derived(
+    (status?.discovered_peers ?? []).filter((d) => !d.paired)
+  );
+
+  const pairedPeerViews = $derived.by(() => {
+    const discovered = status?.discovered_peers ?? [];
+    return (status?.paired_peers ?? []).map((peer) => {
+      const live = discovered.find((d) => d.device_id === peer.device_id) ?? null;
+      return { peer, live };
+    });
+  });
+
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let unlistenPeers: (() => void) | null = null;
   let unlistenInv: (() => void) | null = null;
-  let unlistenTitles: (() => void) | null = null;
   let unlistenProgress: (() => void) | null = null;
   let mountedOnce = false;
   let lastConfigSig = "";
@@ -379,7 +397,9 @@
 
     for (const uri of candidateRoots) {
       if (!defaultTree) defaultTree = uri;
-      const res = await safScanSwitchSyncTree(uri, preferredProfile || "");
+      const res = await safScanSwitchSyncTree(uri, preferredProfile || "", (p) => {
+        scanProgress = p;
+      });
       if (!res.ok) continue;
       if (!defaultLayout && res.layout) defaultLayout = res.layout;
       if (!defaultProfile && res.default_profile) defaultProfile = res.default_profile;
@@ -465,11 +485,15 @@
   }
 
   async function refreshAll(alsoCompare = true, forceRescan = false) {
+    if (scanInFlight && !forceRescan) return;
+    scanInFlight = true;
     loading = true;
+    scanProgress = null;
     errorMessage = null;
     try {
       const st = await invoke<SyncStatusPayload>("sync_get_status");
       status = st;
+      configuredRoots = st.configured_roots;
       if (!editingName) {
         deviceNameDraft = st.identity.name;
       }
@@ -488,7 +512,8 @@
 
       backups = await invoke<SyncBackupRecord[]>("sync_list_backups");
 
-      if (alsoCompare && activePeerId) {
+      // Re-run comparison whenever a peer is active (including peers auto-connected mid-scan).
+      if ((alsoCompare || activePeerId) && activePeerId) {
         try {
           comparison = await invoke<SyncComparePayload>("sync_fetch_peer_comparison", {
             deviceId: activePeerId,
@@ -501,6 +526,8 @@
       errorMessage = String(err);
     } finally {
       loading = false;
+      scanProgress = null;
+      scanInFlight = false;
     }
   }
 
@@ -962,9 +989,6 @@
       unlistenInv = await listen("sync://inventory-changed", () => {
         void refreshFromCache();
       });
-      unlistenTitles = await listen("sync://titles-resolved", () => {
-        void refreshFromCache();
-      });
       unlistenProgress = await listen<SyncTransferProgressEvent>(
         "sync://transfer-progress",
         (ev) => {
@@ -977,15 +1001,14 @@
     await startServer();
     mountedOnce = true;
     pollTimer = setInterval(refreshStatusOnly, 3000);
-    // Run local save/mod scan in parallel with live LAN peer discovery.
-    void refreshAll(false, false);
+    // Run local save/mod scan in parallel with live LAN peer discovery, then refresh comparison.
+    void refreshAll(true, false);
   });
 
   onDestroy(() => {
     if (pollTimer) clearInterval(pollTimer);
     unlistenPeers?.();
     unlistenInv?.();
-    unlistenTitles?.();
     unlistenProgress?.();
     if (host.is_android && isAndroidSafAvailable()) {
       safSetLanDiscoveryLock(false);
@@ -1202,18 +1225,18 @@
     {/if}
 
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <!-- Discovered LAN peers -->
+      <!-- Discovered LAN peers (unpaired devices only; paired devices appear on the right) -->
       <div class="flex flex-col gap-2">
         <div class="text-[11px] font-black uppercase text-[var(--muted)]">
           {t(locale, "syncDiscoveredTitle")}
         </div>
-        {#if !status || status.discovered_peers.length === 0}
+        {#if unpairedDiscovered.length === 0}
           <p class="text-xs text-[var(--muted)] bg-[var(--bg)] border border-[var(--frame)] p-2.5">
             {t(locale, "syncNoDiscovered")}
           </p>
         {:else}
           <div class="flex flex-col gap-2">
-            {#each status.discovered_peers as peer (peer.device_id)}
+            {#each unpairedDiscovered as peer (peer.device_id)}
               <div class="bg-[var(--bg)] border-2 border-[var(--frame)] p-2.5 flex items-center justify-between gap-2 flex-wrap">
                 <div class="min-w-0">
                   <div class="text-xs font-black text-[var(--ink)] truncate">{peer.name}</div>
@@ -1224,11 +1247,9 @@
                 <button
                   type="button"
                   onclick={() => startPairForDiscovered(peer)}
-                  class="neo-btn neo-btn-dark-border px-2.5 py-1 text-[11px] {peer.paired
-                    ? 'bg-[var(--accent-sky)]'
-                    : 'bg-[var(--accent-yellow)]'} text-[#111318]"
+                  class="neo-btn neo-btn-dark-border px-2.5 py-1 text-[11px] bg-[var(--accent-yellow)] text-[#111318]"
                 >
-                  {peer.paired ? t(locale, "syncConnectBtn") : t(locale, "syncPairBtn")}
+                  {t(locale, "syncPairBtn")}
                 </button>
               </div>
             {/each}
@@ -1283,13 +1304,13 @@
         <div class="text-[11px] font-black uppercase text-[var(--muted)]">
           {t(locale, "syncPairedTitle")}
         </div>
-        {#if !status || status.paired_peers.length === 0}
+        {#if pairedPeerViews.length === 0}
           <p class="text-xs text-[var(--muted)] bg-[var(--bg)] border border-[var(--frame)] p-2.5">
             {t(locale, "syncNoPaired")}
           </p>
         {:else}
           <div class="flex flex-col gap-2">
-            {#each status.paired_peers as peer (peer.device_id)}
+            {#each pairedPeerViews as { peer, live } (peer.device_id)}
               <div
                 class="bg-[var(--bg)] border-2 p-2.5 flex items-center justify-between gap-2 flex-wrap {activePeerId === peer.device_id
                   ? 'border-[var(--accent-mint)]'
@@ -1297,21 +1318,31 @@
               >
                 <div class="min-w-0">
                   <div class="text-xs font-black text-[var(--ink)] flex items-center gap-1.5 flex-wrap">
-                    <span class="truncate">{peer.name}</span>
+                    <span class="truncate">{live?.name ?? peer.name}</span>
                     {#if activePeerId === peer.device_id && comparison}
                       <span class="px-1.5 py-0.5 text-[10px] font-black uppercase bg-[var(--accent-mint)] text-[#111318]">
                         {t(locale, "syncConnectedBadge")}
                       </span>
+                    {:else if live}
+                      <span class="px-1.5 py-0.5 text-[10px] font-black uppercase bg-[var(--accent-sky)] text-[#111318]">
+                        {t(locale, "syncOnlineBadge")}
+                      </span>
                     {/if}
                   </div>
                   <div class="text-[11px] font-mono text-[var(--muted)] break-all">
-                    {peer.os} • {peer.host}:{peer.port}
+                    {peer.os} • {live ? `${live.host}:${live.port}` : `${peer.host}:${peer.port}`}
                   </div>
                 </div>
                 <div class="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onclick={() => connectToPeer(peer)}
+                    onclick={() =>
+                      connectToPeer(
+                        live
+                          ? { ...peer, host: live.host, port: live.port, name: live.name }
+                          : peer
+                      )
+                    }
                     class="neo-btn neo-btn-dark-border px-2.5 py-1 text-[11px] bg-[var(--accent-sky)] text-[#111318]"
                   >
                     {t(locale, "syncConnectBtn")}
@@ -1581,6 +1612,38 @@
         />
       </div>
     </div>
+
+    <!-- Live scanning progress bar directly above the Saves / Mods list -->
+    {#if loading}
+      <div class="neo-accent px-4 py-2.5 bg-[var(--accent-sky)] text-xs font-black flex flex-col gap-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="neo-spinner shrink-0" aria-hidden="true"></span>
+            <span class="truncate">{t(locale, "syncScanning")}</span>
+          </div>
+          {#if scanPct !== null && scanProgress}
+            <span class="font-mono text-[11px] shrink-0">
+              {scanProgress.current}/{scanProgress.total} ({scanPct}%)
+            </span>
+          {/if}
+        </div>
+        <div class="w-full h-2.5 border-2 border-[#111318] bg-[#111318]/20 overflow-hidden">
+          {#if scanPct !== null}
+            <div
+              class="h-full bg-[#111318] transition-[width] duration-100"
+              style="width: {scanPct}%;"
+            ></div>
+          {:else}
+            <div class="h-full w-1/3 bg-[#111318] animate-pulse"></div>
+          {/if}
+        </div>
+        {#if scanProgress?.detail}
+          <div class="text-[10px] font-mono truncate opacity-90">
+            {scanProgress.detail}
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     <!-- Items list -->
     {#if activeRows.length === 0}

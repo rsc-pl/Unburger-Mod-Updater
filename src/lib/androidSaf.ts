@@ -398,9 +398,13 @@ export function safSetLanDiscoveryLock(enabled: boolean): void {
 
 export function safScanSwitchSyncTree(
   treeUri: string,
-  preferredProfile = ""
+  preferredProfile = "",
+  onProgress?: (p: SafProgressPayload) => void
 ): Promise<SafSyncScanResult> {
-  return callNative((b, id) => b.scanSwitchSyncTree(id, treeUri, preferredProfile));
+  return callNative(
+    (b, id) => b.scanSwitchSyncTree(id, treeUri, preferredProfile),
+    onProgress
+  );
 }
 
 export function safExportTreeSubdirToCache(
