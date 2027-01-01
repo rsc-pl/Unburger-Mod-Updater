@@ -4,7 +4,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { onDestroy, tick } from "svelte";
   import { cubicOut } from "svelte/easing";
-  import { fly } from "svelte/transition";
+  import { fade, fly } from "svelte/transition";
   import {
     isAndroidSafAvailable,
     isContentUri,
@@ -89,6 +89,7 @@
   let errorMessage = $state<string | null>(null);
   let logs = $state<string[]>([]);
   let showFullNotes = $state(false);
+  let showDroidDeckGuide = $state(false);
   let notesInnerEl = $state<HTMLDivElement | null>(null);
   let notesExpandedPx = $state(600);
   let progressEl = $state<HTMLDivElement | null>(null);
@@ -1198,8 +1199,15 @@
   {:else if target?.target_kind === "pc_dir"}
     <div class="flex flex-col gap-2.5 border-2 border-[var(--frame)] p-3 bg-[var(--surface-alt)]">
       {#if showAndroidPcGuide && !isAndroidDownloadOnly}
-        <div class="text-xs bg-[var(--bg)] border-2 border-[var(--accent-lilac)] px-2.5 py-2 text-[var(--ink)]">
-          {t(locale, "androidPcSafHint")}
+        <div class="text-xs bg-[var(--bg)] border-2 border-[var(--accent-lilac)] px-2.5 py-2 text-[var(--ink)] flex flex-col gap-2 items-start">
+          <span>{t(locale, "androidPcSafHint")}</span>
+          <button
+            type="button"
+            onclick={() => (showDroidDeckGuide = true)}
+            class="neo-btn neo-btn-dark-border px-2.5 py-1 text-[11px] bg-[var(--accent-yellow)] text-[#111318]"
+          >
+            {t(locale, "droidDeckGuideBtn")}
+          </button>
         </div>
       {/if}
       <label for="pc-game-dir" class="text-xs font-black uppercase">{t(locale, "pcDirLabel")}</label>
@@ -1377,3 +1385,44 @@
     </div>
   {/if}
 </section>
+
+{#if showDroidDeckGuide}
+  <div
+    role="presentation"
+    transition:fade={{ duration: 150 }}
+    onclick={(ev) => {
+      if (ev.target === ev.currentTarget) showDroidDeckGuide = false;
+    }}
+    class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2 sm:p-4"
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      transition:fly={{ y: 18, duration: 190, easing: cubicOut }}
+      class="neo-box w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden"
+    >
+      <div class="border-b-2 border-[var(--frame)] px-4 py-3 bg-[var(--surface)] font-black uppercase text-sm">
+        {t(locale, "droidDeckGuideTitle")}
+      </div>
+      <div class="p-4 flex flex-col gap-2.5 overflow-y-auto text-xs text-[var(--ink)]">
+        <p class="font-bold text-[var(--muted)]">{t(locale, "droidDeckGuideIntro")}</p>
+        <div class="bg-[var(--bg)] border-2 border-[var(--frame)] p-3 flex flex-col gap-2 font-bold leading-relaxed">
+          <div>{t(locale, "droidDeckGuideStep1")}</div>
+          <div>{t(locale, "droidDeckGuideStep2")}</div>
+          <div>{t(locale, "droidDeckGuideStep3")}</div>
+          <div>{t(locale, "droidDeckGuideStep4")}</div>
+          <div>{t(locale, "droidDeckGuideStep5")}</div>
+        </div>
+      </div>
+      <div class="border-t-2 border-[var(--frame)] px-4 py-3 bg-[var(--surface)] flex justify-end">
+        <button
+          type="button"
+          onclick={() => (showDroidDeckGuide = false)}
+          class="neo-btn neo-btn-dark-border px-4 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318]"
+        >
+          {t(locale, "close")}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

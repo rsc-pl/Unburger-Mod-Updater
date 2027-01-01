@@ -60,7 +60,21 @@ const MESSAGES = {
     androidSwitchHint:
       "Na Androidzie kliknij „Wybierz folder” → menu ☰ w lewym górnym rogu → wybierz Eden / Citron / Sudachi → folder load → „Użyj tego folderu” (jednorazowo).",
     androidPcSafHint:
-      "Na Androidzie wskaż folder gry (GameNative pamięć zewnętrzna / SD lub DroidDeck karta SD / folder Games). Apka sprawdzi wymagane pliki przed podmianą i obsłuży opcjonalne łatki EXE.",
+      "Na Androidzie wskaż folder gry (GameNative pamięć zewnętrzna / SD lub DroidDeck Second Library poza /Android/data). Apka sprawdzi wymagane pliki przed podmianą i obsłuży opcjonalne łatki EXE.",
+    droidDeckGuideBtn: "Jak zainstalować grę Steam w DroidDeck?",
+    droidDeckGuideTitle: "DroidDeck: instalacja gier Steam do patchowania",
+    droidDeckGuideIntro:
+      "Domyślna biblioteka Steam w DroidDeck znajduje się w prywatnym folderze aplikacji. Aby móc wgrywać poprawki z Unburger Mod Updater na Androidzie, zainstaluj grę w drugiej bibliotece (Second Library):",
+    droidDeckGuideStep1:
+      "1. Utwórz wcześniej pusty folder w pamięci urządzenia (np. SteamLibrary w pamięci wewnętrznej albo na karcie SD).",
+    droidDeckGuideStep2:
+      "2. W DroidDeck na głównej zakładce pod przyciskiem Play Steam wybierz Options.",
+    droidDeckGuideStep3:
+      "3. Przejdź do sekcji Library i w opcji Second Library wskaż utworzony wcześniej folder.",
+    droidDeckGuideStep4:
+      "4. Uruchom Play Steam i podczas instalowania gry w Steam wybierz właśnie ten folder (Second Library).",
+    droidDeckGuideStep5:
+      "5. Po zakończeniu instalacji wróć tutaj, kliknij Wybierz folder i wskaż folder gry wewnątrz <TwójFolder>/steamapps/common/<NazwaGry>.",
     optionalPatchesTitle: "Opcjonalne łatki EXE (jednorazowe)",
     patcherOptionsTitle: "Opcje patchera",
     optStateClean: "Czysty oryginał",
@@ -321,7 +335,21 @@ const MESSAGES = {
     androidSwitchHint:
       "On Android, tap 'Choose folder' → ☰ top-left menu → select Eden / Citron / Sudachi → load folder → 'Use this folder' (one-time setup).",
     androidPcSafHint:
-      "On Android, pick the game folder (GameNative external storage / SD or DroidDeck SD card / Games folder). Required files are verified before copying, and optional EXE patches work directly here too.",
+      "On Android, pick the game folder (GameNative external storage / SD or DroidDeck Second Library outside /Android/data). Required files are verified before copying, and optional EXE patches work directly here too.",
+    droidDeckGuideBtn: "How to install Steam games in DroidDeck?",
+    droidDeckGuideTitle: "DroidDeck: Installing Steam games for patching",
+    droidDeckGuideIntro:
+      "DroidDeck's default Steam library lives inside private app data. To patch Steam games directly from Unburger Mod Updater on Android, install them into a Second Library:",
+    droidDeckGuideStep1:
+      "1. First create an empty folder in accessible device storage (for example, SteamLibrary in internal storage or on an SD card).",
+    droidDeckGuideStep2:
+      "2. On DroidDeck's main tab, tap Options under Play Steam.",
+    droidDeckGuideStep3:
+      "3. Open the Library section and select your newly created folder under Second Library.",
+    droidDeckGuideStep4:
+      "4. Tap Play Steam and choose that folder when installing the game in Steam.",
+    droidDeckGuideStep5:
+      "5. Once installed, return here, tap Browse folder, and pick the game folder under <YourFolder>/steamapps/common/<GameName>.",
     optionalPatchesTitle: "Optional EXE patches (one-time)",
     patcherOptionsTitle: "Patcher options",
     optStateClean: "Clean original",
