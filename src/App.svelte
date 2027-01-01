@@ -16,11 +16,16 @@
   import SyncPanel from "./lib/components/SyncPanel.svelte";
   import {
     isAndroidSafAvailable,
+    isContentUri,
     safConfigureBackgroundChecks,
     safExportTreeSubdirToCache,
+    safGetNativeLibDir,
+    safInspectSwitchTree,
     safInstallApk,
     safOpenExternalUrl,
     safReplaceTreeSubdirFromStaging,
+    safSetKeepScreenOn,
+    safSyncStagingToTree,
   } from "./lib/androidSaf";
   import { DEFAULT_CATALOG_URL } from "./lib/config";
   import { detectInitialLocale, formatUpdatesBanner, t, type Locale } from "./lib/i18n";
@@ -28,12 +33,15 @@
     CatalogIndex,
     CatalogSyncPayload,
     DetectedLocation,
+    GameEntry,
     HostInfo,
     InstallationRecord,
     PlatformBadge,
     SwitchProfileInfo,
     SyncSafBridgeRequestEvent,
     SyncStatusPayload,
+    TargetEntry,
+    UntrackedCatalogMod,
     UpdateSummary,
   } from "./lib/types";
 
@@ -41,7 +49,7 @@
     os: "linux",
     arch: "x86_64",
     host_key: "linux-x64",
-    app_version: "0.2.1",
+    app_version: "0.3.0",
     is_android: false,
   });
 
@@ -276,6 +284,229 @@
   const RESUME_RECHECK_MS = 5 * 60 * 1000;
   let lastSyncAtMs = 0;
 
+  let untrackedMods = $state<UntrackedCatalogMod[]>([]);
+  let untrackedDismissed = $state(false);
+  let showBatchUpdateModal = $state(false);
+  let batchUpdating = $state(false);
+  let batchUpdateProgress = $state<{
+    done: number;
+    total: number;
+    currentTitle: string;
+    errors: string[];
+  } | null>(null);
+  let batchUpdateNotice = $state<string | null>(null);
+
+  interface BatchModUpdateEntry {
+    game: GameEntry;
+    target: TargetEntry;
+    installation: InstallationRecord;
+    latestVersion: string;
+  }
+
+  const batchModUpdatePlan = $derived.by((): BatchModUpdateEntry[] => {
+    if (!catalog) return [];
+    const list: BatchModUpdateEntry[] = [];
+    for (const u of updates.items) {
+      if (u.kind !== "update_available") continue;
+      const game = catalog.games.find((g) => g.id === u.game_id);
+      const inst = installations.find(
+        (i) => i.game_id === u.game_id && i.target_id === u.target_id && i.status === "installed"
+      );
+      if (!game || !inst || !inst.install_path || inst.install_path.startsWith("external://")) {
+        continue;
+      }
+      const target = game.targets.find((t) => t.id === inst.target_id);
+      if (!target) continue;
+      if (target.target_kind !== "switch_layeredfs" && target.target_kind !== "pc_dir") {
+        continue;
+      }
+      list.push({
+        game,
+        target,
+        installation: inst,
+        latestVersion: u.latest_version ?? game.latest_release.version,
+      });
+    }
+    return list;
+  });
+
+  async function scanUntrackedMods(index: CatalogIndex | null) {
+    if (!index || host.is_android) {
+      untrackedMods = [];
+      return;
+    }
+    try {
+      const extra = [...switch1Dirs, ...switch2Dirs].filter((d) => d && !isContentUri(d));
+      untrackedMods = await invoke<UntrackedCatalogMod[]>("detect_untracked_mods", {
+        catalog: index,
+        extraSwitchDirs: extra,
+      });
+    } catch {
+      untrackedMods = [];
+    }
+  }
+
+  async function adoptUntrackedMod(item: UntrackedCatalogMod) {
+    const game = catalog?.games.find((g) => g.id === item.game_id);
+    const tag = game?.latest_release.tag ?? `v${item.latest_version}`;
+    try {
+      await invoke("adopt_detected_mod", {
+        input: {
+          game_id: item.game_id,
+          target_id: item.target_id,
+          install_path: item.install_path,
+          install_kind: item.install_kind,
+          tag,
+          version: item.latest_version,
+          title_id: item.title_id ?? null,
+          mod_folder_name: item.mod_folder_name ?? null,
+        },
+      });
+      untrackedMods = untrackedMods.filter(
+        (u) => !(u.game_id === item.game_id && u.target_id === item.target_id)
+      );
+      await syncNow(false);
+    } catch (err) {
+      syncError = String(err);
+    }
+  }
+
+  async function runBatchModUpdates() {
+    const queue = [...batchModUpdatePlan];
+    if (queue.length === 0 || batchUpdating) return;
+    batchUpdating = true;
+    batchUpdateNotice = null;
+    batchUpdateProgress = {
+      done: 0,
+      total: queue.length,
+      currentTitle: queue[0].game.title,
+      errors: [],
+    };
+    safSetKeepScreenOn(true);
+    let succeeded = 0;
+    const errors: string[] = [];
+    try {
+      for (let idx = 0; idx < queue.length; idx++) {
+        const entry = queue[idx];
+        batchUpdateProgress = {
+          done: idx,
+          total: queue.length,
+          currentTitle: entry.game.title,
+          errors: [...errors],
+        };
+        try {
+          if (
+            isAndroidSafAvailable() &&
+            isContentUri(entry.installation.install_path)
+          ) {
+            const prep = await invoke<{
+              payload: {
+                payload_dir: string;
+                dest_subdir?: string | null;
+                mod_folder_name?: string | null;
+                previous_rel_paths: string[];
+              };
+              asset_name: string;
+              asset_sha256: string;
+            }>("prepare_android_saf_install", {
+              game: entry.game,
+              target: entry.target,
+              treeUri: entry.installation.install_path,
+            });
+            try {
+              let baseSubPath = "";
+              let chosenTid: string | null = entry.installation.title_id ?? null;
+              let installKind = "pc_dir_saf";
+              if (entry.target.target_kind === "switch_layeredfs") {
+                const insp = await safInspectSwitchTree(
+                  entry.installation.install_path,
+                  entry.target.switch_meta?.title_ids.map((x) => x.id) ?? []
+                );
+                const defTid =
+                  entry.target.switch_meta?.title_ids.find((x) => x.default)?.id ??
+                  entry.target.switch_meta?.title_ids[0]?.id ??
+                  "";
+                chosenTid = (chosenTid || defTid).toUpperCase();
+                const modFolder =
+                  prep.payload.mod_folder_name ??
+                  entry.target.switch_meta?.mod_folder_name ??
+                  entry.game.id;
+                const prefix = insp.base_subpath ? `${insp.base_subpath}/` : "";
+                baseSubPath = `${prefix}${chosenTid}/${modFolder}`;
+                installKind = "switch_saf";
+              } else if (prep.payload.dest_subdir) {
+                baseSubPath = prep.payload.dest_subdir.replace(/^\/+|\/+$/g, "");
+              }
+              const syncRes = await safSyncStagingToTree(
+                entry.installation.install_path,
+                prep.payload.payload_dir,
+                baseSubPath,
+                prep.payload.previous_rel_paths
+              );
+              if (!syncRes.ok) {
+                throw new Error(syncRes.error ?? "SAF copy failed");
+              }
+              await invoke("record_android_saf_install", {
+                input: {
+                  game_id: entry.game.id,
+                  target_id: entry.target.id,
+                  tree_uri: entry.installation.install_path,
+                  install_kind: installKind,
+                  tag: entry.game.latest_release.tag,
+                  version: entry.game.latest_release.version,
+                  asset_name: prep.asset_name,
+                  asset_sha256: prep.asset_sha256,
+                  title_id: chosenTid,
+                  mod_folder_name: prep.payload.mod_folder_name ?? null,
+                  installed_rel_paths: syncRes.rel_paths ?? [],
+                },
+              });
+            } finally {
+              await invoke("cleanup_local_dir", { path: prep.payload.payload_dir }).catch(() => {});
+            }
+          } else {
+            const defaultCliArgs: string[] = [];
+            for (const opt of entry.target.cli_options ?? []) {
+              const chosen = opt.default_enabled ? opt.args_when_enabled : opt.args_when_disabled;
+              if (chosen && chosen.length > 0) {
+                defaultCliArgs.push(...chosen);
+              }
+            }
+            await invoke("install_or_update_mod", {
+              input: {
+                game: entry.game,
+                target: entry.target,
+                target_dir: entry.installation.install_path,
+                source_disc_path: null,
+                output_disc_dir: null,
+                explicit_title_id: entry.installation.title_id ?? null,
+                bundled_bin_dir: isAndroidSafAvailable() ? safGetNativeLibDir() || null : null,
+                extra_cli_args: defaultCliArgs,
+              },
+            });
+          }
+          succeeded += 1;
+        } catch (err) {
+          errors.push(`${entry.game.title}: ${String(err)}`);
+        }
+      }
+      batchUpdateProgress = {
+        done: queue.length,
+        total: queue.length,
+        currentTitle: "",
+        errors: [...errors],
+      };
+      await syncNow(false);
+      batchUpdateNotice = `${t(locale, "updateAllDoneSummary")} ${succeeded}/${queue.length}`;
+      if (errors.length === 0) {
+        showBatchUpdateModal = false;
+      }
+    } finally {
+      safSetKeepScreenOn(false);
+      batchUpdating = false;
+    }
+  }
+
   async function syncNow(notifyOnUpdates = false) {
     if (!catalogUrl.trim() || syncing) return;
     syncing = true;
@@ -289,6 +520,7 @@
       updates = payload.updates;
       syncState = payload.offline ? "offline" : payload.from_cache ? "cached" : "fresh";
       lastSyncAtMs = Date.now();
+      void scanUntrackedMods(payload.index);
       if (notifyOnUpdates && payload.updates.available_count > 0) {
         await notifyStartupUpdates(payload.updates.available_count);
       }
@@ -658,14 +890,83 @@
         <strong class="text-sm font-black uppercase">
           {formatUpdatesBanner(locale, updates.available_count)}
         </strong>
+        <div class="flex items-center gap-2 flex-wrap">
+          {#if batchModUpdatePlan.length > 0}
+            <button
+              type="button"
+              disabled={batchUpdating}
+              onclick={() => {
+                batchUpdateProgress = null;
+                showBatchUpdateModal = true;
+              }}
+              class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-mint)] text-[#111318] disabled:opacity-50"
+            >
+              {t(locale, "updateAllBtn")} ({batchModUpdatePlan.length})
+            </button>
+          {/if}
+          <button
+            type="button"
+            onclick={() => (navFilter = navFilter === "updates" ? "all" : "updates")}
+            class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318]"
+          >
+            {navFilter === "updates" ? t(locale, "showAll") : t(locale, "showUpdates")}
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    {#if batchUpdateNotice}
+      <div class="neo-accent px-4 py-2.5 bg-[var(--accent-mint)] text-xs font-black flex items-center justify-between gap-2">
+        <span>{batchUpdateNotice}</span>
         <button
           type="button"
-          onclick={() => (navFilter = navFilter === "updates" ? "all" : "updates")}
-          class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318]"
+          onclick={() => (batchUpdateNotice = null)}
+          class="px-1.5 py-0.5 border border-[#111318] text-[10px] font-black uppercase"
         >
-          {navFilter === "updates" ? t(locale, "showAll") : t(locale, "showUpdates")}
+          ✕
         </button>
       </div>
+    {/if}
+
+    {#if !showSync && !selectedGame && !untrackedDismissed && untrackedMods.length > 0}
+      <section class="neo-box p-3.5 bg-[var(--surface-alt)] flex flex-col gap-2.5">
+        <div class="flex items-start justify-between gap-2 flex-wrap">
+          <div class="flex flex-col gap-0.5">
+            <strong class="text-xs font-black uppercase text-[var(--ink)]">
+              {t(locale, "untrackedBannerTitle")} ({untrackedMods.length})
+            </strong>
+            <span class="text-[11px] text-[var(--muted)]">
+              {t(locale, "untrackedBannerDesc")}
+            </span>
+          </div>
+          <button
+            type="button"
+            onclick={() => (untrackedDismissed = true)}
+            class="neo-btn px-2.5 py-1 text-[11px] bg-[var(--surface)] text-[var(--ink)]"
+          >
+            {t(locale, "untrackedDismissBtn")}
+          </button>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          {#each untrackedMods as item (`${item.game_id}:${item.target_id}`)}
+            <div class="bg-[var(--bg)] border-2 border-[var(--frame)] px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+              <div class="min-w-0">
+                <div class="text-xs font-black text-[var(--ink)]">{item.game_title}</div>
+                <div class="text-[11px] font-mono text-[var(--muted)] truncate">
+                  {item.platform_badge.toUpperCase()} • {item.install_path}
+                </div>
+              </div>
+              <button
+                type="button"
+                onclick={() => adoptUntrackedMod(item)}
+                class="neo-btn neo-btn-dark-border px-2.5 py-1 text-[11px] bg-[var(--accent-sky)] text-[#111318]"
+              >
+                {t(locale, "untrackedTrackBtn")}
+              </button>
+            </div>
+          {/each}
+        </div>
+      </section>
     {/if}
 
     {#if syncError}
@@ -890,5 +1191,91 @@
       onPickedDefaultFolder={savePickedSwitch1FromOnboarding}
       onComplete={completeAndroidOnboarding}
     />
+  {/if}
+
+  {#if showBatchUpdateModal}
+    <div
+      role="presentation"
+      onclick={(ev) => {
+        if (ev.target === ev.currentTarget && !batchUpdating) showBatchUpdateModal = false;
+      }}
+      class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2 sm:p-4"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        class="neo-box w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden"
+      >
+        <div class="border-b-2 border-[var(--frame)] px-4 py-3 bg-[var(--surface)] font-black uppercase text-sm">
+          {t(locale, "updateAllModalTitle")}
+        </div>
+        <div class="p-4 flex flex-col gap-3 overflow-y-auto text-xs">
+          <p class="font-bold text-[var(--ink)]">{t(locale, "updateAllModalBody")}</p>
+          <div class="flex flex-col gap-1.5">
+            {#each batchModUpdatePlan as entry (`${entry.game.id}:${entry.target.id}`)}
+              <div class="bg-[var(--bg)] border-2 border-[var(--frame)] px-3 py-2 flex items-center justify-between gap-2">
+                <span class="font-black text-[var(--ink)] truncate">{entry.game.title}</span>
+                <span class="font-mono text-[11px] text-[var(--accent-mint)] shrink-0">
+                  {entry.installation.installed_version} → {entry.latestVersion}
+                </span>
+              </div>
+            {/each}
+          </div>
+          {#if updates.available_count > batchModUpdatePlan.length}
+            <p class="text-[11px] text-[var(--muted)]">{t(locale, "updateAllSkippedManual")}</p>
+          {/if}
+          {#if batchUpdateProgress}
+            <div class="flex flex-col gap-1.5 border-2 border-[var(--frame)] bg-[var(--surface-alt)] p-3">
+              <div class="flex items-center justify-between font-black">
+                <span>
+                  {batchUpdating
+                    ? `${t(locale, "updateAllRunning")}: ${batchUpdateProgress.currentTitle}`
+                    : `${t(locale, "updateAllDoneSummary")} ${batchUpdateProgress.done}/${batchUpdateProgress.total}`}
+                </span>
+                <span class="font-mono">
+                  {batchUpdateProgress.done}/{batchUpdateProgress.total}
+                </span>
+              </div>
+              <div class="w-full h-2.5 border-2 border-[var(--frame)] bg-[var(--bg)] overflow-hidden">
+                <div
+                  class="h-full bg-[var(--accent-mint)] transition-[width] duration-150"
+                  style="width: {batchUpdateProgress.total > 0
+                    ? Math.round((batchUpdateProgress.done * 100) / batchUpdateProgress.total)
+                    : 0}%;"
+                ></div>
+              </div>
+              {#if batchUpdateProgress.errors.length > 0}
+                <div class="text-[11px] font-mono text-[var(--accent-coral)] flex flex-col gap-1">
+                  {#each batchUpdateProgress.errors as errLine}
+                    <div>{errLine}</div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+        <div class="border-t-2 border-[var(--frame)] px-4 py-3 bg-[var(--surface)] flex justify-end gap-2">
+          <button
+            type="button"
+            disabled={batchUpdating}
+            onclick={() => (showBatchUpdateModal = false)}
+            class="neo-btn px-3 py-1.5 text-xs bg-[var(--surface-alt)] text-[var(--ink)] disabled:opacity-40"
+          >
+            {t(locale, "close")}
+          </button>
+          <button
+            type="button"
+            disabled={batchUpdating || batchModUpdatePlan.length === 0}
+            onclick={runBatchModUpdates}
+            class="neo-btn neo-btn-dark-border px-4 py-1.5 text-xs bg-[var(--accent-mint)] text-[#111318] disabled:opacity-40 inline-flex items-center gap-1.5"
+          >
+            {#if batchUpdating}
+              <span class="neo-spinner" aria-hidden="true"></span>
+            {/if}
+            <span>{t(locale, "updateAllStartBtn")}</span>
+          </button>
+        </div>
+      </div>
+    </div>
   {/if}
 </div>

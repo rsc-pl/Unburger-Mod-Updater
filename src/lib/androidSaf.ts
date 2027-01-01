@@ -152,6 +152,7 @@ interface NativeSafBridge {
   ): void;
   listDiscFiles(callbackId: string, treeUri: string, extensionsJson: string): void;
   deleteRelPath(callbackId: string, treeUri: string, relPath: string): void;
+  setKeepScreenOn(enabled: boolean): void;
   setLanDiscoveryLock(enabled: boolean): void;
   scanSwitchSyncTree(callbackId: string, treeUri: string, preferredProfile: string): void;
   exportTreeSubdirToCache(
@@ -384,6 +385,16 @@ export function safListDiscFiles(
 
 export function safDeleteRelPath(treeUri: string, relPath: string): Promise<SafSimpleResult> {
   return callNative((b, id) => b.deleteRelPath(id, treeUri, relPath));
+}
+
+export function safSetKeepScreenOn(enabled: boolean): void {
+  const bridge = typeof window !== "undefined" ? window.UnburgerSaf : undefined;
+  if (!bridge?.setKeepScreenOn) return;
+  try {
+    bridge.setKeepScreenOn(enabled);
+  } catch {
+    // Ignore outside Android runtime.
+  }
 }
 
 export function safSetLanDiscoveryLock(enabled: boolean): void {

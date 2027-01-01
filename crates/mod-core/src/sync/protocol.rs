@@ -16,6 +16,12 @@ pub const SETTING_CUSTOM_MOD_DIR: &str = "sync_custom_mod_dir";
 pub const SETTING_PREFERRED_PROFILE: &str = "sync_preferred_profile";
 pub const SETTING_SYNC_PORT: &str = "sync_port";
 pub const SETTING_SAVE_HASH_CACHE: &str = "sync_save_hash_cache_json";
+pub const SETTING_BACKUP_MAX_SAVES: &str = "sync_backup_max_saves";
+pub const SETTING_BACKUP_MAX_MODS: &str = "sync_backup_max_mods";
+pub const SETTING_BATCH_IGNORED_IDS: &str = "sync_batch_ignored_ids_json";
+
+pub const DEFAULT_BACKUP_MAX_SAVES: usize = 5;
+pub const DEFAULT_BACKUP_MAX_MODS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +76,9 @@ pub struct SyncItem {
     /// Switch user profile directory name (32 hex chars) when known.
     #[serde(default)]
     pub profile_id: Option<String>,
+    /// Whether this mod is currently parked in the disabled-mods folder.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,4 +292,32 @@ pub fn load_configured_sync_port(store: &StateStore) -> Result<u16> {
         .filter(|&p| p >= 1024)
         .unwrap_or(SYNC_DEFAULT_PORT);
     Ok(port)
+}
+
+/// Load per-item backup retention limits `(max_saves, max_mods)`. `0` means unlimited.
+pub fn load_backup_retention(store: &StateStore) -> Result<(usize, usize)> {
+    let max_saves = store
+        .get_setting(SETTING_BACKUP_MAX_SAVES)?
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_BACKUP_MAX_SAVES);
+    let max_mods = store
+        .get_setting(SETTING_BACKUP_MAX_MODS)?
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_BACKUP_MAX_MODS);
+    Ok((max_saves, max_mods))
+}
+
+pub fn load_batch_ignored_ids(store: &StateStore) -> Result<Vec<String>> {
+    let Some(raw) = store.get_setting(SETTING_BATCH_IGNORED_IDS)? else {
+        return Ok(Vec::new());
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default())
+}
+
+pub fn save_batch_ignored_ids(store: &StateStore, ids: &[String]) -> Result<()> {
+    let encoded = serde_json::to_string(ids)?;
+    store.set_setting(SETTING_BATCH_IGNORED_IDS, &encoded)
 }

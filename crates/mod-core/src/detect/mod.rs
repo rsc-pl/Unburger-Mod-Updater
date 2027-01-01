@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::schema::{CatalogIndex, PlatformBadge, TargetKind};
+use crate::state::InstallationRecord;
 use crate::switch::{detect_switch_layout, SwitchLayoutKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +33,24 @@ pub fn discover_switch_emulators() -> Vec<DetectedLocation> {
         candidates.push(("Citron", data_dir.join("citron")));
         candidates.push(("Sudachi", data_dir.join("sudachi")));
         candidates.push(("Yuzu", data_dir.join("yuzu")));
+    }
+
+    // Linux / Steam Deck Flatpak sandboxes (~/.var/app/<app_id>/...)
+    #[cfg(target_os = "linux")]
+    if let Some(home_dir) = dirs::home_dir() {
+        let flatpak_root = home_dir.join(".var").join("app");
+        let flatpak_entries = [
+            ("Ryujinx (Flatpak)", "org.ryujinx.Ryujinx", "config/Ryujinx"),
+            ("Ryubing (Flatpak)", "io.github.ryubing.Ryujinx", "config/Ryujinx"),
+            ("Eden (Flatpak)", "dev.eden_emu.eden", "data/eden"),
+            ("Eden (Flatpak)", "org.eden_emu.eden", "data/eden"),
+            ("Citron (Flatpak)", "org.citron_emu.citron", "data/citron"),
+            ("Sudachi (Flatpak)", "org.sudachi_emu.sudachi", "data/sudachi"),
+            ("Yuzu (Flatpak)", "org.yuzu_emu.yuzu", "data/yuzu"),
+        ];
+        for (label, app_id, subpath) in flatpak_entries {
+            candidates.push((label, flatpak_root.join(app_id).join(subpath)));
+        }
     }
 
     let mut seen = std::collections::BTreeSet::new();
@@ -167,6 +187,146 @@ pub fn detect_pc_game_dir(steam_app_ids: &[u32], marker_files: &[String]) -> Opt
     }
     let libs = discover_steam_libraries();
     find_steam_game_in_libraries(&libs, steam_app_ids, marker_files)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UntrackedCatalogMod {
+    pub game_id: String,
+    pub game_title: String,
+    pub target_id: String,
+    pub platform_badge: PlatformBadge,
+    pub latest_version: String,
+    pub install_kind: String,
+    pub install_path: String,
+    pub title_id: Option<String>,
+    pub mod_folder_name: Option<String>,
+}
+
+/// Detect mods from the catalog that already exist on disk (installed manually outside the updater)
+/// and are not yet tracked in `installations`.
+pub fn detect_untracked_catalog_mods(
+    catalog: &CatalogIndex,
+    installations: &[InstallationRecord],
+    switch_roots: &[PathBuf],
+) -> Vec<UntrackedCatalogMod> {
+    let mut found = Vec::new();
+    let mut seen_keys = std::collections::BTreeSet::new();
+
+    let mut norm_switch_roots: Vec<(PathBuf, SwitchLayoutKind)> = Vec::new();
+    for root in switch_roots {
+        if !root.is_dir() {
+            continue;
+        }
+        if let Some((norm, layout)) = detect_switch_layout(root)
+            && !norm_switch_roots.iter().any(|(p, _)| p == &norm)
+        {
+            norm_switch_roots.push((norm, layout));
+        }
+    }
+
+    let steam_libs = discover_steam_libraries();
+
+    for game in &catalog.games {
+        for target in &game.targets {
+            let already_tracked = installations.iter().any(|i| {
+                i.game_id == game.id && i.target_id == target.id && i.status == "installed"
+            });
+            if already_tracked {
+                continue;
+            }
+            let dedupe_key = format!("{}:{}", game.id, target.id);
+            if seen_keys.contains(&dedupe_key) {
+                continue;
+            }
+
+            match target.target_kind {
+                TargetKind::SwitchLayeredfs => {
+                    let Some(sw) = &target.switch_meta else {
+                        continue;
+                    };
+                    let want_folder = sw.mod_folder_name.trim();
+                    if want_folder.is_empty() {
+                        continue;
+                    }
+                    let mut matched: Option<(PathBuf, SwitchLayoutKind, String, String)> = None;
+                    'root_loop: for (norm, layout) in &norm_switch_roots {
+                        let mods_base = match layout {
+                            SwitchLayoutKind::YuzuFamily => norm.join("load"),
+                            SwitchLayoutKind::RyujinxFamily => norm.join("mods").join("contents"),
+                            SwitchLayoutKind::DirectModRoot => norm.clone(),
+                            SwitchLayoutKind::AtmosphereSd => continue,
+                        };
+                        if !mods_base.is_dir() {
+                            continue;
+                        }
+                        for tid_entry in &sw.title_ids {
+                            let tid = tid_entry.id.trim().to_ascii_uppercase();
+                            let tid_dir = mods_base.join(&tid);
+                            let Ok(rd) = fs::read_dir(&tid_dir) else {
+                                continue;
+                            };
+                            for entry in rd.flatten() {
+                                if !entry.path().is_dir() {
+                                    continue;
+                                }
+                                let actual_name = entry.file_name().to_string_lossy().to_string();
+                                if actual_name.eq_ignore_ascii_case(want_folder) {
+                                    matched = Some((norm.clone(), *layout, tid, actual_name));
+                                    break 'root_loop;
+                                }
+                            }
+                        }
+                    }
+                    if let Some((root_path, layout, tid, actual_folder)) = matched {
+                        seen_keys.insert(dedupe_key);
+                        found.push(UntrackedCatalogMod {
+                            game_id: game.id.clone(),
+                            game_title: game.title.clone(),
+                            target_id: target.id.clone(),
+                            platform_badge: target.platform_badge,
+                            latest_version: game.latest_release.version.clone(),
+                            install_kind: layout.install_kind_str().to_string(),
+                            install_path: root_path.to_string_lossy().to_string(),
+                            title_id: Some(tid),
+                            mod_folder_name: Some(actual_folder),
+                        });
+                    }
+                }
+                TargetKind::PcDir => {
+                    let Some(pc) = &target.pc_meta else {
+                        continue;
+                    };
+                    if pc.steam_app_ids.is_empty() {
+                        continue;
+                    }
+                    if let Some(game_dir) =
+                        find_steam_game_in_libraries(&steam_libs, &pc.steam_app_ids, &pc.marker_files)
+                    {
+                        // Require an explicit Unburger readme/marker so clean unmodded Steam installs are not flagged.
+                        let has_unburger_marker = game_dir.join("README-Unburger.txt").is_file()
+                            || game_dir.join("README_Unburger.txt").is_file();
+                        if has_unburger_marker {
+                            seen_keys.insert(dedupe_key);
+                            found.push(UntrackedCatalogMod {
+                                game_id: game.id.clone(),
+                                game_title: game.title.clone(),
+                                target_id: target.id.clone(),
+                                platform_badge: target.platform_badge,
+                                latest_version: game.latest_release.version.clone(),
+                                install_kind: "pc_dir".to_string(),
+                                install_path: game_dir.to_string_lossy().to_string(),
+                                title_id: None,
+                                mod_folder_name: None,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    found
 }
 
 #[cfg(test)]

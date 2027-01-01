@@ -12,21 +12,25 @@ use mod_core::state::StateStore;
 use mod_core::sync::{
     apply_zip_to_directory, apply_zip_to_directory_with_progress, build_catalog_title_map,
     build_sync_item_from_dir, builtin_switch_title, compare_item_lists, constant_time_eq,
-    create_sync_backup, delete_sync_backup, detect_local_lan_ips, fetch_peer_inventory,
-    generate_auth_token, generate_japanese_name, generate_pairing_pin, is_profile_hex,
-    list_switch_profiles, list_sync_backups, load_configured_sync_port, load_or_create_identity,
-    load_paired_peers, load_preferred_profile, load_save_hash_cache, pack_directory_to_zip,
+    create_sync_backup, delete_mod_desktop, delete_sync_backup, detect_local_lan_ips,
+    fetch_peer_inventory, generate_auth_token, generate_japanese_name, generate_pairing_pin,
+    is_profile_hex, list_switch_profiles, list_sync_backups, load_backup_retention,
+    load_batch_ignored_ids, load_configured_sync_port, load_or_create_identity, load_paired_peers,
+    load_preferred_profile, load_save_hash_cache, pack_directory_to_zip,
     pack_directory_to_zip_with_progress, pair_with_peer, prepare_restore_backup_for_saf,
-    pull_zip_from_peer_with_progress, push_zip_to_peer_with_progress, remove_paired_peer,
-    resolve_desktop_target_dir, resolve_game_name, restore_sync_backup_desktop, safe_backup_slug,
-    save_save_hash_cache, scan_switch_mods_in_roots, scan_switch_saves_in_roots_cached,
-    snapshot_discovered_peers, spawn_lan_discovery, start_sync_server, unpack_zip_safely,
+    prune_sync_backups, pull_zip_from_peer_with_progress, push_zip_to_peer_with_progress,
+    remove_paired_peer, resolve_desktop_target_dir, resolve_game_name, restore_sync_backup_desktop,
+    safe_backup_slug, save_batch_ignored_ids, save_save_hash_cache, scan_switch_mods_in_roots,
+    scan_switch_saves_in_roots_cached, snapshot_discovered_peers, spawn_lan_discovery,
+    start_sync_server, toggle_mod_disabled_desktop, unpack_zip_safely,
     unpack_zip_safely_with_progress, upsert_paired_peer, BoxFuture, DeviceIdentity, DiscoveredPeer,
     IncomingZipRequest, PairRequest, PairResponse, PairedPeer, PreparedOutgoingZip,
     ServerInfoResponse, SwitchProfileInfo, SyncBackupRecord, SyncConflictInfo, SyncInventory,
     SyncItem, SyncItemComparison, SyncKind, SyncServerBackend, SyncTransferResult,
-    SETTING_CUSTOM_MOD_DIR, SETTING_CUSTOM_SAVE_DIR, SETTING_DEVICE_NAME,
-    SETTING_PREFERRED_PROFILE, SETTING_SYNC_PORT, SYNC_DEFAULT_PORT,
+    DEFAULT_BACKUP_MAX_MODS, DEFAULT_BACKUP_MAX_SAVES, DISABLED_MODS_DIR_NAME,
+    SETTING_BACKUP_MAX_MODS, SETTING_BACKUP_MAX_SAVES, SETTING_CUSTOM_MOD_DIR,
+    SETTING_CUSTOM_SAVE_DIR, SETTING_DEVICE_NAME, SETTING_PREFERRED_PROFILE, SETTING_SYNC_PORT,
+    SYNC_DEFAULT_PORT,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -123,6 +127,9 @@ pub struct SyncStatusPayload {
     pub preferred_profile: String,
     pub configured_roots: Vec<String>,
     pub detected_profiles: Vec<SwitchProfileInfo>,
+    pub backup_max_saves: usize,
+    pub backup_max_mods: usize,
+    pub batch_ignored_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -154,6 +161,8 @@ pub struct RawAndroidSafItem {
     pub last_modified_ms: i64,
     pub sha256: String,
     pub source_root: String,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -957,8 +966,9 @@ impl SyncServerBackend for TauriSyncBackend {
                         let tree_for_meta = tree_uri.clone();
                         let rel_for_meta = rel_subpath.clone();
                         let cache_for_bkp = existing_cache.clone();
+                        let db_for_bkp = self.db_path.clone();
                         if let Ok(Ok(Some(bkp))) = tokio::task::spawn_blocking(move || {
-                            create_sync_backup(
+                            let res = create_sync_backup(
                                 &backups_root,
                                 kind,
                                 &item_id,
@@ -966,7 +976,9 @@ impl SyncServerBackend for TauriSyncBackend {
                                 &cache_for_bkp,
                                 Some(&tree_for_meta),
                                 Some(&rel_for_meta),
-                            )
+                            );
+                            auto_prune_backups(&db_for_bkp, &backups_root);
+                            res
                         })
                         .await
                         {
@@ -1044,6 +1056,7 @@ impl SyncServerBackend for TauriSyncBackend {
             let game_name = req.game_name.clone();
             let sha = req.zip_sha256.clone();
 
+            let db_for_prune = self.db_path.clone();
             let (files_written, backup_opt, target_dir, updated_item) =
                 tokio::task::spawn_blocking(move || {
                     let target = resolve_desktop_target_dir(
@@ -1062,6 +1075,7 @@ impl SyncServerBackend for TauriSyncBackend {
                         &item_id,
                         &game_name,
                     )?;
+                    auto_prune_backups(&db_for_prune, &backups_root);
                     let source_root_str = target_fs_roots
                         .first()
                         .map(|p| p.to_string_lossy().to_string())
@@ -1153,6 +1167,9 @@ fn build_status_payload(
     }
 
     let configured_port = load_configured_sync_port(&store).unwrap_or(SYNC_DEFAULT_PORT);
+    let (backup_max_saves, backup_max_mods) =
+        load_backup_retention(&store).unwrap_or((DEFAULT_BACKUP_MAX_SAVES, DEFAULT_BACKUP_MAX_MODS));
+    let batch_ignored_ids = load_batch_ignored_ids(&store).unwrap_or_default();
     let (running, port, pin) = rt
         .server
         .lock()
@@ -1173,6 +1190,9 @@ fn build_status_payload(
         preferred_profile,
         configured_roots,
         detected_profiles,
+        backup_max_saves,
+        backup_max_mods,
+        batch_ignored_ids,
     })
 }
 
@@ -1471,6 +1491,7 @@ pub async fn sync_set_android_saf_inventory(
                     rel_path: raw.rel_path,
                     local_path: None,
                     profile_id: raw.profile_id,
+                    disabled: false,
                 }
             })
             .collect();
@@ -1495,6 +1516,7 @@ pub async fn sync_set_android_saf_inventory(
                     rel_path: raw.rel_path,
                     local_path: None,
                     profile_id: None,
+                    disabled: raw.disabled,
                 }
             })
             .collect();
@@ -1530,6 +1552,7 @@ pub async fn sync_set_android_saf_inventory(
 /// Immediately record a single Android SAF item into `saf_snapshot` from its unpacked staging dir
 /// right after `safReplaceTreeSubdirFromStaging` succeeds.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn sync_record_saf_applied_item(
     app: AppHandle,
     rt: State<'_, SyncRuntime>,
@@ -1538,6 +1561,7 @@ pub async fn sync_record_saf_applied_item(
     source_root: String,
     rel_path: String,
     staged_dir: String,
+    disabled: Option<bool>,
 ) -> std::result::Result<(), String> {
     let (db_path, _, _) = app_paths(&app)?;
     let saf_snap = rt.saf_snapshot.clone();
@@ -1549,7 +1573,7 @@ pub async fn sync_record_saf_applied_item(
             .read()
             .ok()
             .and_then(|g| g.default_profile.clone());
-        if let Some(item) = build_sync_item_from_dir(
+        if let Some(mut item) = build_sync_item_from_dir(
             kind,
             &item_id,
             Path::new(&staged_dir),
@@ -1561,6 +1585,9 @@ pub async fn sync_record_saf_applied_item(
         )
         .map_err(|e| e.to_string())?
         {
+            if let Some(is_disabled) = disabled {
+                item.disabled = is_disabled;
+            }
             upsert_saf_cached_item(&saf_snap, item);
         }
         Ok::<_, String>(())
@@ -1663,7 +1690,7 @@ pub fn sync_create_backup_from_dir(
     source_root: Option<String>,
     rel_path: Option<String>,
 ) -> std::result::Result<Option<String>, String> {
-    let (_, _, backups_root) = app_paths(&app)?;
+    let (db_path, _, backups_root) = app_paths(&app)?;
     let bkp = create_sync_backup(
         &backups_root,
         kind,
@@ -1674,6 +1701,7 @@ pub fn sync_create_backup_from_dir(
         rel_path.as_deref(),
     )
     .map_err(|e| e.to_string())?;
+    auto_prune_backups(&db_path, &backups_root);
     Ok(bkp.map(|p| p.to_string_lossy().to_string()))
 }
 
@@ -1977,6 +2005,7 @@ pub async fn sync_pull_item(
     let game_name = pulled.game_name.clone();
     let sha = pulled.sha256.clone();
     let app_for_apply = app.clone();
+    let db_for_apply_prune = db_path.clone();
     let (files_written, backup_opt, target_dir, updated_item) =
         tokio::task::spawn_blocking(move || {
             let target = resolve_desktop_target_dir(
@@ -2013,6 +2042,7 @@ pub async fn sync_pull_item(
                 },
             )
             .map_err(|e| e.to_string())?;
+            auto_prune_backups(&db_for_apply_prune, &backups_root);
             let source_root_str = target_fs_roots
                 .first()
                 .map(|p| p.to_string_lossy().to_string())
@@ -2117,4 +2147,495 @@ pub async fn sync_restore_backup(
 pub fn sync_delete_backup(app: AppHandle, zip_path: String) -> std::result::Result<(), String> {
     let (_, _, backups_root) = app_paths(&app)?;
     delete_sync_backup(&backups_root, &zip_path).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+pub struct SyncPruneResult {
+    pub removed: usize,
+    pub freed_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SyncModActionResult {
+    pub ok: bool,
+    pub use_saf: bool,
+    pub source_root: Option<String>,
+    pub old_rel_path: Option<String>,
+    pub new_rel_path: Option<String>,
+    pub disabled: bool,
+    pub game_name: String,
+    pub backup_path: Option<String>,
+    pub message: String,
+}
+
+fn auto_prune_backups(db_path: &Path, backups_root: &Path) {
+    if let Ok(store) = StateStore::open(db_path)
+        && let Ok((max_saves, max_mods)) = load_backup_retention(&store)
+    {
+        let _ = prune_sync_backups(backups_root, max_saves, max_mods);
+    }
+}
+
+#[tauri::command]
+pub fn sync_set_backup_retention(
+    app: AppHandle,
+    max_saves: usize,
+    max_mods: usize,
+) -> std::result::Result<SyncPruneResult, String> {
+    let (db_path, _, backups_root) = app_paths(&app)?;
+    let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
+    store
+        .set_setting(SETTING_BACKUP_MAX_SAVES, &max_saves.to_string())
+        .map_err(|e| e.to_string())?;
+    store
+        .set_setting(SETTING_BACKUP_MAX_MODS, &max_mods.to_string())
+        .map_err(|e| e.to_string())?;
+    let (removed, freed_bytes) =
+        prune_sync_backups(&backups_root, max_saves, max_mods).map_err(|e| e.to_string())?;
+    Ok(SyncPruneResult {
+        removed,
+        freed_bytes,
+    })
+}
+
+#[tauri::command]
+pub fn sync_prune_backups(app: AppHandle) -> std::result::Result<SyncPruneResult, String> {
+    let (db_path, _, backups_root) = app_paths(&app)?;
+    let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
+    let (max_saves, max_mods) = load_backup_retention(&store).map_err(|e| e.to_string())?;
+    let (removed, freed_bytes) =
+        prune_sync_backups(&backups_root, max_saves, max_mods).map_err(|e| e.to_string())?;
+    Ok(SyncPruneResult {
+        removed,
+        freed_bytes,
+    })
+}
+
+#[tauri::command]
+pub fn sync_toggle_batch_ignore(
+    app: AppHandle,
+    item_key: String,
+    ignored: bool,
+) -> std::result::Result<Vec<String>, String> {
+    let (db_path, _, _) = app_paths(&app)?;
+    let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
+    let norm = item_key.trim().to_ascii_uppercase();
+    if norm.is_empty() {
+        return Err("Item key cannot be empty".to_string());
+    }
+    let mut list = load_batch_ignored_ids(&store).map_err(|e| e.to_string())?;
+    list.retain(|x| !x.eq_ignore_ascii_case(&norm));
+    if ignored {
+        list.push(norm);
+    }
+    save_batch_ignored_ids(&store, &list).map_err(|e| e.to_string())?;
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn sync_remove_saf_item(
+    rt: State<'_, SyncRuntime>,
+    kind: SyncKind,
+    item_id: String,
+) {
+    if let Ok(mut guard) = rt.saf_snapshot.write() {
+        match kind {
+            SyncKind::Save => guard.saves.retain(|i| !i.id.eq_ignore_ascii_case(&item_id)),
+            SyncKind::Mod => guard.mods.retain(|i| !i.id.eq_ignore_ascii_case(&item_id)),
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn sync_export_save_zip(
+    app: AppHandle,
+    rt: State<'_, SyncRuntime>,
+    item_id: String,
+    dest_zip_path: String,
+    prepared_local_dir: Option<String>,
+) -> std::result::Result<String, String> {
+    let (db_path, _, _) = app_paths(&app)?;
+    let desk_cache = rt.desktop_cache.clone();
+    let saf_snap = rt.saf_snapshot.clone();
+    let id_lookup = item_id.clone();
+
+    let src_dir = if let Some(prepared) = prepared_local_dir.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(prepared)
+    } else {
+        let local_item = tokio::task::spawn_blocking(move || {
+            let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
+            let (saves, _, _, _) =
+                get_combined_inventory(&store, &desk_cache, &saf_snap, false)
+                    .map_err(|e| e.to_string())?;
+            saves
+                .into_iter()
+                .find(|i| i.id.eq_ignore_ascii_case(&id_lookup))
+                .ok_or_else(|| format!("Save not found: {id_lookup}"))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        let local = local_item
+            .local_path
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Android SAF save must be exported to cache first".to_string())?;
+        PathBuf::from(local)
+    };
+
+    let out_zip = PathBuf::from(dest_zip_path.trim());
+    let out_for_pack = out_zip.clone();
+    tokio::task::spawn_blocking(move || {
+        pack_directory_to_zip(&src_dir, &out_for_pack, SyncKind::Save).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    Ok(out_zip.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn sync_import_save_zip(
+    app: AppHandle,
+    rt: State<'_, SyncRuntime>,
+    title_id: String,
+    zip_path: String,
+    saf_mode: bool,
+) -> std::result::Result<SyncTransferResult, String> {
+    let tid = title_id.trim().to_ascii_uppercase();
+    if !is_valid_switch_title_id(&tid) {
+        return Err(format!("Invalid Switch TitleID: {title_id}"));
+    }
+    let zip_file = PathBuf::from(zip_path.trim());
+    if !zip_file.is_file() {
+        return Err(format!("ZIP archive not found: {}", zip_file.display()));
+    }
+
+    let (db_path, staging_root, backups_root) = app_paths(&app)?;
+    let desk_cache = rt.desktop_cache.clone();
+    let saf_snap = rt.saf_snapshot.clone();
+    let db_for_scan = db_path.clone();
+
+    let (existing_saves, configured_roots, save_fs_roots, preferred_profile, title_map) =
+        tokio::task::spawn_blocking(move || {
+            let store = StateStore::open(&db_for_scan).map_err(|e| e.to_string())?;
+            let (saves, _, roots, _) =
+                get_combined_inventory(&store, &desk_cache, &saf_snap, false)
+                    .map_err(|e| e.to_string())?;
+            let (_, save_fs, _) = collect_configured_roots(&store);
+            let pref = load_preferred_profile(&store).map_err(|e| e.to_string())?;
+            let titles = build_catalog_title_map(&store);
+            Ok::<_, String>((saves, roots, save_fs, pref, titles))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let existing_match = existing_saves
+        .iter()
+        .find(|i| i.id.eq_ignore_ascii_case(&tid))
+        .cloned();
+    let game_name = resolve_game_name(&tid, &title_map, None);
+
+    let snap_has_tree = rt
+        .saf_snapshot
+        .read()
+        .ok()
+        .and_then(|g| g.default_tree_uri.clone())
+        .is_some_and(|u| u.starts_with("content://"));
+    let use_saf = saf_mode
+        && existing_match
+            .as_ref()
+            .map(|m| m.source_root.starts_with("content://"))
+            .unwrap_or_else(|| {
+                snap_has_tree || configured_roots.iter().any(|r| r.starts_with("content://"))
+            });
+
+    if use_saf {
+        let snap_clone = rt
+            .saf_snapshot
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let (tree_uri, rel_subpath) = resolve_saf_target_location(
+            SyncKind::Save,
+            &tid,
+            &snap_clone,
+            &configured_roots,
+            preferred_profile.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        let staged_dir = staging_root.join(format!(
+            "sync_import_saf_{}_{}",
+            safe_backup_slug(&tid),
+            Utc::now().timestamp_millis()
+        ));
+        let staged_clone = staged_dir.clone();
+        let files_written = tokio::task::spawn_blocking(move || {
+            unpack_zip_safely(&zip_file, &staged_clone).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        return Ok(SyncTransferResult {
+            ok: true,
+            conflict: None,
+            backup_path: None,
+            target_path: None,
+            staged_dir: Some(staged_dir.to_string_lossy().to_string()),
+            target_source_root: Some(tree_uri),
+            rel_target_subpath: Some(rel_subpath),
+            files_written,
+            sha256: String::new(),
+            message: "Ready to import save into Android SAF".to_string(),
+        });
+    }
+
+    let db_for_prune = db_path.clone();
+    let backups_for_prune = backups_root.clone();
+    let (files_written, backup_opt, target_dir, updated_item) =
+        tokio::task::spawn_blocking(move || {
+            let target = resolve_desktop_target_dir(
+                SyncKind::Save,
+                &tid,
+                &existing_saves,
+                &save_fs_roots,
+                preferred_profile.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+            let (written, bkp) = apply_zip_to_directory(
+                &zip_file,
+                &target,
+                &staging_root,
+                &backups_root,
+                SyncKind::Save,
+                &tid,
+                &game_name,
+            )
+            .map_err(|e| e.to_string())?;
+            auto_prune_backups(&db_for_prune, &backups_for_prune);
+            let source_root_str = save_fs_roots
+                .first()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let rel = save_fs_roots
+                .first()
+                .and_then(|root| target.strip_prefix(root).ok())
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let item = build_sync_item_from_dir(
+                SyncKind::Save,
+                &tid,
+                &target,
+                source_root_str,
+                rel,
+                Some(target.to_string_lossy().to_string()),
+                preferred_profile,
+                &title_map,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok::<_, String>((written, bkp, target, item))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+    if let Some(item) = updated_item {
+        upsert_desktop_cached_item(&rt.desktop_cache, item);
+    }
+
+    Ok(SyncTransferResult {
+        ok: true,
+        conflict: None,
+        backup_path: backup_opt.map(|p| p.to_string_lossy().to_string()),
+        target_path: Some(target_dir.to_string_lossy().to_string()),
+        staged_dir: None,
+        target_source_root: None,
+        rel_target_subpath: None,
+        files_written,
+        sha256: String::new(),
+        message: "Save imported successfully".to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn sync_toggle_mod_disabled(
+    app: AppHandle,
+    rt: State<'_, SyncRuntime>,
+    item_id: String,
+) -> std::result::Result<SyncModActionResult, String> {
+    let (db_path, _, _) = app_paths(&app)?;
+    let desk_cache = rt.desktop_cache.clone();
+    let saf_snap = rt.saf_snapshot.clone();
+    let id_lookup = item_id.clone();
+
+    let (item, default_layout) = tokio::task::spawn_blocking(move || {
+        let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
+        let (_, mods, _, _) = get_combined_inventory(&store, &desk_cache, &saf_snap, false)
+            .map_err(|e| e.to_string())?;
+        let found = mods
+            .into_iter()
+            .find(|i| i.id.eq_ignore_ascii_case(&id_lookup))
+            .ok_or_else(|| format!("Local mod not found: {id_lookup}"))?;
+        let layout = saf_snap.read().ok().and_then(|g| g.default_layout.clone());
+        Ok::<_, String>((found, layout))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let mod_folder = item
+        .mod_name
+        .clone()
+        .filter(|s| !s.is_empty())
+        .or_else(|| item.id.split_once('/').map(|(_, m)| m.to_string()))
+        .ok_or_else(|| format!("Cannot resolve mod folder name for {}", item.id))?;
+
+    if item.source_root.starts_with("content://") {
+        let new_rel = if item.disabled {
+            match default_layout.as_deref() {
+                Some("ryujinx_family") => format!("mods/contents/{}/{mod_folder}", item.title_id),
+                Some("atmosphere_sd") => format!("atmosphere/contents/{}", item.title_id),
+                Some("direct_mod_root") => format!("{}/{mod_folder}", item.title_id),
+                _ => format!("load/{}/{mod_folder}", item.title_id),
+            }
+        } else {
+            format!("{DISABLED_MODS_DIR_NAME}/{}/{mod_folder}", item.title_id)
+        };
+        return Ok(SyncModActionResult {
+            ok: true,
+            use_saf: true,
+            source_root: Some(item.source_root),
+            old_rel_path: Some(item.rel_path),
+            new_rel_path: Some(new_rel),
+            disabled: !item.disabled,
+            game_name: item.game_name,
+            backup_path: None,
+            message: "Ready to move mod in Android SAF".to_string(),
+        });
+    }
+
+    let local_path = item
+        .local_path
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Mod has no local filesystem path".to_string())?;
+    let current_dir = PathBuf::from(local_path);
+    let source_root = PathBuf::from(&item.source_root);
+    let tid = item.title_id.clone();
+    let was_disabled = item.disabled;
+    let game_name = item.game_name.clone();
+    let desk_for_update = rt.desktop_cache.clone();
+
+    let source_root_for_rel = source_root.clone();
+    let new_dir = tokio::task::spawn_blocking(move || {
+        toggle_mod_disabled_desktop(&current_dir, &source_root, &tid, &mod_folder, was_disabled)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Ok(mut guard) = desk_for_update.write()
+        && let Some(cached) = guard.as_mut()
+        && let Some(slot) = cached
+            .mods
+            .iter_mut()
+            .find(|m| m.id.eq_ignore_ascii_case(&item_id))
+    {
+        slot.disabled = !was_disabled;
+        if let Ok(rel) = new_dir.strip_prefix(&source_root_for_rel) {
+            slot.rel_path = rel.to_string_lossy().replace('\\', "/");
+        }
+        slot.local_path = Some(new_dir.to_string_lossy().to_string());
+    }
+
+    Ok(SyncModActionResult {
+        ok: true,
+        use_saf: false,
+        source_root: None,
+        old_rel_path: None,
+        new_rel_path: None,
+        disabled: !was_disabled,
+        game_name,
+        backup_path: None,
+        message: if was_disabled {
+            "Mod enabled".to_string()
+        } else {
+            "Mod disabled".to_string()
+        },
+    })
+}
+
+#[tauri::command]
+pub async fn sync_delete_mod(
+    app: AppHandle,
+    rt: State<'_, SyncRuntime>,
+    item_id: String,
+) -> std::result::Result<SyncModActionResult, String> {
+    let (db_path, _, backups_root) = app_paths(&app)?;
+    let desk_cache = rt.desktop_cache.clone();
+    let saf_snap = rt.saf_snapshot.clone();
+    let id_lookup = item_id.clone();
+    let db_for_scan = db_path.clone();
+
+    let item = tokio::task::spawn_blocking(move || {
+        let store = StateStore::open(&db_for_scan).map_err(|e| e.to_string())?;
+        let (_, mods, _, _) = get_combined_inventory(&store, &desk_cache, &saf_snap, false)
+            .map_err(|e| e.to_string())?;
+        mods.into_iter()
+            .find(|i| i.id.eq_ignore_ascii_case(&id_lookup))
+            .ok_or_else(|| format!("Local mod not found: {id_lookup}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if item.source_root.starts_with("content://") {
+        return Ok(SyncModActionResult {
+            ok: true,
+            use_saf: true,
+            source_root: Some(item.source_root),
+            old_rel_path: Some(item.rel_path),
+            new_rel_path: None,
+            disabled: item.disabled,
+            game_name: item.game_name,
+            backup_path: None,
+            message: "Ready to delete mod from Android SAF".to_string(),
+        });
+    }
+
+    let local_path = item
+        .local_path
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Mod has no local filesystem path".to_string())?;
+    let target_dir = PathBuf::from(local_path);
+    let game_name = item.game_name.clone();
+    let id_for_bkp = item.id.clone();
+    let game_for_bkp = game_name.clone();
+    let db_for_prune = db_path.clone();
+    let backups_for_prune = backups_root.clone();
+
+    let bkp_opt = tokio::task::spawn_blocking(move || {
+        let bkp = delete_mod_desktop(&target_dir, &backups_root, &id_for_bkp, &game_for_bkp)
+            .map_err(|e| e.to_string())?;
+        auto_prune_backups(&db_for_prune, &backups_for_prune);
+        Ok::<_, String>(bkp)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Ok(mut guard) = rt.desktop_cache.write()
+        && let Some(cached) = guard.as_mut()
+    {
+        cached.mods.retain(|m| !m.id.eq_ignore_ascii_case(&item_id));
+    }
+
+    Ok(SyncModActionResult {
+        ok: true,
+        use_saf: false,
+        source_root: None,
+        old_rel_path: None,
+        new_rel_path: None,
+        disabled: false,
+        game_name,
+        backup_path: bkp_opt.map(|p| p.to_string_lossy().to_string()),
+        message: "Mod deleted (backup saved)".to_string(),
+    })
 }

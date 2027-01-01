@@ -291,6 +291,23 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private var keepScreenOnCount = 0
+
+  internal fun setKeepScreenOn(enabled: Boolean) {
+    runOnUiThread {
+      if (isDestroyed || isFinishing) return@runOnUiThread
+      if (enabled) {
+        keepScreenOnCount += 1
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      } else {
+        keepScreenOnCount = (keepScreenOnCount - 1).coerceAtLeast(0)
+        if (keepScreenOnCount == 0) {
+          window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+      }
+    }
+  }
+
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
@@ -1046,6 +1063,15 @@ class SafBridge(private val activity: MainActivity) {
   }
 
   @JavascriptInterface
+  fun setKeepScreenOn(enabled: Boolean) {
+    try {
+      activity.setKeepScreenOn(enabled)
+    } catch (_: Throwable) {
+      // Ignore if window is already detached.
+    }
+  }
+
+  @JavascriptInterface
   fun setLanDiscoveryLock(enabled: Boolean) {
     try {
       if (enabled) {
@@ -1147,7 +1173,7 @@ class SafBridge(private val activity: MainActivity) {
         val modBaseEntry = modBaseInfo.first
         val modBasePrefix = modBaseInfo.second.first
         val nestedModFolders = modBaseInfo.second.second
-        val modJobs = mutableListOf<Triple<DocEntry, DocEntry?, String>>()
+        val modJobs = mutableListOf<Triple<DocEntry, DocEntry?, Pair<String, Boolean>>>()
         if (modBaseEntry != null && modBaseEntry.isDir) {
           for (tidDir in listChildren(treeUri, modBaseEntry.docId)) {
             if (!tidDir.isDir || !isTitleId(tidDir.name)) continue
@@ -1155,10 +1181,21 @@ class SafBridge(private val activity: MainActivity) {
             if (nestedModFolders) {
               for (modDir in listChildren(treeUri, tidDir.docId)) {
                 if (!modDir.isDir || modDir.name.startsWith(".")) continue
-                modJobs.add(Triple(tidDir, modDir, tid))
+                modJobs.add(Triple(tidDir, modDir, Pair(tid, false)))
               }
             } else {
-              modJobs.add(Triple(tidDir, null, tid))
+              modJobs.add(Triple(tidDir, null, Pair(tid, false)))
+            }
+          }
+        }
+        val disabledModsEntry = childMap[".unburger_disabled_mods"]
+        if (disabledModsEntry != null && disabledModsEntry.isDir) {
+          for (tidDir in listChildren(treeUri, disabledModsEntry.docId)) {
+            if (!tidDir.isDir || !isTitleId(tidDir.name)) continue
+            val tid = tidDir.name.uppercase(Locale.US)
+            for (modDir in listChildren(treeUri, tidDir.docId)) {
+              if (!modDir.isDir || modDir.name.startsWith(".")) continue
+              modJobs.add(Triple(tidDir, modDir, Pair(tid, true)))
             }
           }
         }
@@ -1233,9 +1270,14 @@ class SafBridge(private val activity: MainActivity) {
         }
 
         // Phase 3: scan mods (metadata-only manifest digest) with per-folder error isolation.
-        for ((tidDir, modDir, tid) in modJobs) {
+        val seenModIds = HashSet<String>()
+        for ((tidDir, modDir, tidInfo) in modJobs) {
+          val tid = tidInfo.first
+          val isDisabled = tidInfo.second
           doneWork += 1
           notifyScanProgress(if (modDir != null) "mod:${modDir.name}" else "mod:$tid")
+          val modKey = if (modDir != null) "$tid/${modDir.name}".uppercase(Locale.US) else "$tid/LAYEREDFS"
+          if (!seenModIds.add(modKey)) continue
           try {
             if (modDir != null) {
               val walked = walkDocFiles(treeUri, modDir.docId, "")
@@ -1248,7 +1290,9 @@ class SafBridge(private val activity: MainActivity) {
                 if (f.lastModified > latestMs) latestMs = f.lastModified
               }
               val sha256 = computeDocFilesManifestSha256(sorted)
-              val relPath = if (modBasePrefix.isEmpty()) {
+              val relPath = if (isDisabled) {
+                ".unburger_disabled_mods/${tidDir.name}/${modDir.name}"
+              } else if (modBasePrefix.isEmpty()) {
                 "${tidDir.name}/${modDir.name}"
               } else {
                 "$modBasePrefix/${tidDir.name}/${modDir.name}"
@@ -1263,6 +1307,7 @@ class SafBridge(private val activity: MainActivity) {
                 put("last_modified_ms", latestMs)
                 put("sha256", sha256)
                 put("source_root", treeUriStr)
+                put("disabled", isDisabled)
               })
             } else {
               val walked = walkDocFiles(treeUri, tidDir.docId, "")
@@ -1286,6 +1331,7 @@ class SafBridge(private val activity: MainActivity) {
                 put("last_modified_ms", latestMs)
                 put("sha256", sha256)
                 put("source_root", treeUriStr)
+                put("disabled", false)
               })
             }
           } catch (_: Throwable) {

@@ -1,17 +1,22 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { open, save } from "@tauri-apps/plugin-dialog";
   import { onDestroy, onMount } from "svelte";
   import { cubicOut } from "svelte/easing";
   import { fade, fly, slide } from "svelte/transition";
   import {
     isAndroidSafAvailable,
     isContentUri,
+    safDeleteRelPath,
     safExportTreeSubdirToCache,
     safPickDirectory,
+    safPickFile,
+    safPullDocumentToCache,
+    safPushFileFromCache,
     safReplaceTreeSubdirFromStaging,
     safScanSwitchSyncTree,
+    safSetKeepScreenOn,
     safSetLanDiscoveryLock,
     type SafSyncScannedItem,
   } from "../androidSaf";
@@ -28,6 +33,8 @@
     SyncItemComparison,
     SyncKind,
     SyncLocalInventoryPayload,
+    SyncModActionResult,
+    SyncPruneResult,
     SyncStatusPayload,
     SyncTransferProgressEvent,
     SyncTransferResult,
@@ -135,6 +142,23 @@
   let pendingTransfer = $state<PendingTransfer | null>(null);
   let showBatchPreview = $state(false);
   let pendingRestore = $state<SyncBackupRecord | null>(null);
+  let pendingDeleteMod = $state<SyncItemComparison | null>(null);
+  let pendingImportSave = $state<{ zipPath: string; titleId: string; isSafUri: boolean } | null>(
+    null
+  );
+
+  const batchIgnoredSet = $derived(
+    new Set((status?.batch_ignored_ids ?? []).map((x) => x.toUpperCase()))
+  );
+  const totalBackupsBytes = $derived(backups.reduce((acc, b) => acc + (b.size_bytes || 0), 0));
+
+  function batchIgnoreKey(row: SyncItemComparison): string {
+    return `${row.kind.toUpperCase()}:${row.id.toUpperCase()}`;
+  }
+
+  function isBatchIgnored(row: SyncItemComparison): boolean {
+    return batchIgnoredSet.has(batchIgnoreKey(row));
+  }
 
   const unpairedDiscovered = $derived(
     (status?.discovered_peers ?? []).filter((d) => !d.paired)
@@ -299,6 +323,7 @@
     const list = subTab === "mods" ? comparison.mods : comparison.saves;
     const plan: BatchEntry[] = [];
     for (const row of list) {
+      if (isBatchIgnored(row)) continue;
       if (row.status === "local_newer" || row.status === "only_local") {
         plan.push({ direction: "push", item: row });
       } else if (row.status === "remote_newer" || row.status === "only_remote") {
@@ -855,6 +880,7 @@
     transferProgress = null;
     errorMessage = null;
     noticeMessage = null;
+    safSetKeepScreenOn(true);
     try {
       const res = await executeSingleTransfer(req.direction, req.item, req.force);
       if (res.conflict) {
@@ -877,6 +903,7 @@
       transferModalError = msg;
       errorMessage = msg;
     } finally {
+      safSetKeepScreenOn(false);
       busyMessage = null;
       transferProgress = null;
     }
@@ -893,9 +920,10 @@
     noticeMessage = null;
     transferProgress = null;
     let done = 0;
+    safSetKeepScreenOn(true);
     try {
       for (const entry of items) {
-        busyMessage = `${t(locale, "syncTransferring")} (${done + 1}/${items.length}: ${entry.item.game_name})`;
+        busyMessage = `${t(locale, "syncTransferring")} (${done + 1}/${items.length}): ${entry.item.game_name}`;
         const res = await executeSingleTransfer(entry.direction, entry.item, false);
         if (!res.ok) {
           throw new Error(res.conflict?.message ?? res.message);
@@ -907,6 +935,7 @@
     } catch (err) {
       errorMessage = String(err);
     } finally {
+      safSetKeepScreenOn(false);
       busyMessage = null;
       transferProgress = null;
     }
@@ -919,6 +948,7 @@
     busyMessage = `${t(locale, "syncRestoreBtn")} (${bkp.game_name})`;
     errorMessage = null;
     noticeMessage = null;
+    safSetKeepScreenOn(true);
     try {
       const safMode = host.is_android && isAndroidSafAvailable();
       const res = await invoke<{
@@ -956,6 +986,7 @@
     } catch (err) {
       errorMessage = String(err);
     } finally {
+      safSetKeepScreenOn(false);
       busyMessage = null;
     }
   }
@@ -966,6 +997,320 @@
       backups = await invoke<SyncBackupRecord[]>("sync_list_backups");
     } catch (err) {
       errorMessage = String(err);
+    }
+  }
+
+  async function pruneOlderBackups() {
+    errorMessage = null;
+    noticeMessage = null;
+    try {
+      const res = await invoke<SyncPruneResult>("sync_prune_backups");
+      backups = await invoke<SyncBackupRecord[]>("sync_list_backups");
+      if (res.removed > 0) {
+        noticeMessage = `${t(locale, "syncPrunedSummary")} ${res.removed} (${formatBytes(res.freed_bytes)})`;
+      } else {
+        noticeMessage = t(locale, "syncPruneNothing");
+      }
+    } catch (err) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function toggleBatchIgnore(row: SyncItemComparison) {
+    errorMessage = null;
+    try {
+      const nextIgnored = !isBatchIgnored(row);
+      const updated = await invoke<string[]>("sync_toggle_batch_ignore", {
+        itemKey: batchIgnoreKey(row),
+        ignored: nextIgnored,
+      });
+      if (status) {
+        status = { ...status, batch_ignored_ids: updated };
+      }
+    } catch (err) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function openFolder(path: string | null | undefined) {
+    if (!path || host.is_android) return;
+    errorMessage = null;
+    try {
+      await invoke("open_path_in_file_manager", { path });
+    } catch (err) {
+      errorMessage = String(err);
+    }
+  }
+
+  async function exportSaveZip(row: SyncItemComparison) {
+    if (!row.local) return;
+    errorMessage = null;
+    noticeMessage = null;
+    const defaultFilename = `${row.title_id}_save.zip`;
+    safSetKeepScreenOn(true);
+    try {
+      if (host.is_android && isAndroidSafAvailable()) {
+        const picked = await safPickDirectory();
+        if (!picked.ok || !picked.uri) return;
+        busyMessage = `${t(locale, "syncExportZipBtn")} (${row.game_name})`;
+        const tmpDir = await invoke<string>("sync_get_temp_dir", { prefix: "save_exp" });
+        const tmpZipDir = await invoke<string>("sync_get_temp_dir", { prefix: "save_zip" });
+        try {
+          let preparedDir: string | null = null;
+          if (isContentUri(row.local.source_root)) {
+            const exp = await safExportTreeSubdirToCache(
+              row.local.source_root,
+              row.local.rel_path,
+              tmpDir
+            );
+            if (!exp.ok || !exp.exists) {
+              throw new Error(exp.error ?? "Failed to read Android SAF save");
+            }
+            preparedDir = tmpDir;
+          }
+          const zipCachePath = `${tmpZipDir}/${defaultFilename}`;
+          await invoke<string>("sync_export_save_zip", {
+            itemId: row.id,
+            destZipPath: zipCachePath,
+            preparedLocalDir: preparedDir,
+          });
+          const push = await safPushFileFromCache(picked.uri, defaultFilename, zipCachePath);
+          if (!push.ok) {
+            throw new Error(push.error ?? "Failed to save ZIP into chosen Android folder");
+          }
+          noticeMessage = `${t(locale, "syncExportedSummary")} ${defaultFilename}`;
+        } finally {
+          await invoke("cleanup_local_dir", { path: tmpDir }).catch(() => {});
+          await invoke("cleanup_local_dir", { path: tmpZipDir }).catch(() => {});
+        }
+      } else {
+        const dest = await save({
+          defaultPath: defaultFilename,
+          filters: [{ name: "ZIP", extensions: ["zip"] }],
+        });
+        if (!dest) return;
+        busyMessage = `${t(locale, "syncExportZipBtn")} (${row.game_name})`;
+        const out = await invoke<string>("sync_export_save_zip", {
+          itemId: row.id,
+          destZipPath: dest,
+          preparedLocalDir: null,
+        });
+        noticeMessage = `${t(locale, "syncExportedSummary")} ${out}`;
+      }
+    } catch (err) {
+      errorMessage = String(err);
+    } finally {
+      safSetKeepScreenOn(false);
+      busyMessage = null;
+    }
+  }
+
+  async function startImportSaveZip() {
+    errorMessage = null;
+    noticeMessage = null;
+    let pickedPath: string | null = null;
+    let isSafUri = false;
+    if (host.is_android && isAndroidSafAvailable()) {
+      const res = await safPickFile();
+      if (!res.ok || !res.uri) return;
+      pickedPath = res.uri;
+      isSafUri = true;
+    } else {
+      const res = await open({
+        multiple: false,
+        filters: [{ name: "ZIP", extensions: ["zip"] }],
+      });
+      if (typeof res !== "string") return;
+      pickedPath = res;
+    }
+    const baseName = decodeURIComponent(pickedPath).split(/[\\/]/).pop() ?? "";
+    const tidMatch = baseName.match(/(0[14][0-9a-fA-F]{14})/);
+    pendingImportSave = {
+      zipPath: pickedPath,
+      titleId: tidMatch ? tidMatch[1].toUpperCase() : "",
+      isSafUri,
+    };
+  }
+
+  async function confirmImportSaveZip() {
+    if (!pendingImportSave) return;
+    const req = pendingImportSave;
+    const tid = req.titleId.trim().toUpperCase();
+    if (!/^[0-9A-F]{16}$/.test(tid)) {
+      errorMessage = "Switch TitleID must be 16 hex characters (e.g. 010074F013262000).";
+      return;
+    }
+    pendingImportSave = null;
+    busyMessage = `${t(locale, "syncImportZipBtn")} (${tid})`;
+    errorMessage = null;
+    noticeMessage = null;
+    safSetKeepScreenOn(true);
+    let tmpZipDir: string | null = null;
+    try {
+      let zipLocalPath = req.zipPath;
+      if (req.isSafUri && isAndroidSafAvailable()) {
+        tmpZipDir = await invoke<string>("sync_get_temp_dir", { prefix: "save_imp" });
+        const cacheZip = `${tmpZipDir}/import.zip`;
+        const pulled = await safPullDocumentToCache(req.zipPath, cacheZip);
+        if (!pulled.ok) {
+          throw new Error(pulled.error ?? "Failed to read selected ZIP file");
+        }
+        zipLocalPath = cacheZip;
+      }
+      const safMode = host.is_android && isAndroidSafAvailable();
+      const res = await invoke<SyncTransferResult>("sync_import_save_zip", {
+        titleId: tid,
+        zipPath: zipLocalPath,
+        safMode,
+      });
+      if (res.staged_dir && res.target_source_root && res.rel_target_subpath && isAndroidSafAvailable()) {
+        // Backup existing SAF save before replacing it with the imported ZIP.
+        const existingSafSave = localSaves.find(
+          (s) => s.title_id.toUpperCase() === tid && isContentUri(s.source_root)
+        );
+        if (existingSafSave) {
+          try {
+            const bkpTmp = await invoke<string>("sync_get_temp_dir", { prefix: "save_imp_bkp" });
+            try {
+              const exp = await safExportTreeSubdirToCache(
+                existingSafSave.source_root,
+                existingSafSave.rel_path,
+                bkpTmp
+              );
+              if (exp.ok && exp.exists) {
+                await invoke("sync_create_backup_from_dir", {
+                  kind: "save",
+                  itemId: tid,
+                  gameName: existingSafSave.game_name,
+                  dirPath: bkpTmp,
+                  sourceRoot: existingSafSave.source_root,
+                  relPath: existingSafSave.rel_path,
+                });
+              }
+            } finally {
+              await invoke("cleanup_local_dir", { path: bkpTmp }).catch(() => {});
+            }
+          } catch {
+            // Backup export failure must not block importing the chosen save ZIP.
+          }
+        }
+        try {
+          const rep = await safReplaceTreeSubdirFromStaging(
+            res.target_source_root,
+            res.rel_target_subpath,
+            res.staged_dir
+          );
+          if (!rep.ok) {
+            throw new Error(rep.error ?? "Failed to write imported save into Android SAF");
+          }
+          await invoke("sync_record_saf_applied_item", {
+            kind: "save",
+            itemId: tid,
+            sourceRoot: res.target_source_root,
+            relPath: res.rel_target_subpath,
+            stagedDir: res.staged_dir,
+          });
+        } finally {
+          await invoke("cleanup_local_dir", { path: res.staged_dir }).catch(() => {});
+        }
+      }
+      noticeMessage = `${t(locale, "syncImportedSummary")} (${tid})`;
+      await refreshFromCache();
+    } catch (err) {
+      errorMessage = String(err);
+    } finally {
+      if (tmpZipDir) {
+        await invoke("cleanup_local_dir", { path: tmpZipDir }).catch(() => {});
+      }
+      safSetKeepScreenOn(false);
+      busyMessage = null;
+    }
+  }
+
+  async function toggleModDisabled(row: SyncItemComparison) {
+    if (!row.local) return;
+    errorMessage = null;
+    noticeMessage = null;
+    busyMessage = `${row.local.disabled ? t(locale, "syncEnableModBtn") : t(locale, "syncDisableModBtn")} (${row.mod_name ?? row.id})`;
+    safSetKeepScreenOn(true);
+    try {
+      const res = await invoke<SyncModActionResult>("sync_toggle_mod_disabled", {
+        itemId: row.id,
+      });
+      if (res.use_saf && res.source_root && res.old_rel_path && res.new_rel_path && isAndroidSafAvailable()) {
+        const tmpDir = await invoke<string>("sync_get_temp_dir", { prefix: "mod_toggle" });
+        try {
+          const exp = await safExportTreeSubdirToCache(res.source_root, res.old_rel_path, tmpDir);
+          if (!exp.ok || !exp.exists) {
+            throw new Error(exp.error ?? "Failed to read mod from Android SAF");
+          }
+          const rep = await safReplaceTreeSubdirFromStaging(res.source_root, res.new_rel_path, tmpDir);
+          if (!rep.ok) {
+            throw new Error(rep.error ?? "Failed to move mod in Android SAF");
+          }
+          await safDeleteRelPath(res.source_root, res.old_rel_path);
+          await invoke("sync_record_saf_applied_item", {
+            kind: "mod",
+            itemId: row.id,
+            sourceRoot: res.source_root,
+            relPath: res.new_rel_path,
+            stagedDir: tmpDir,
+            disabled: res.disabled,
+          });
+        } finally {
+          await invoke("cleanup_local_dir", { path: tmpDir }).catch(() => {});
+        }
+      }
+      await refreshFromCache();
+    } catch (err) {
+      errorMessage = String(err);
+    } finally {
+      safSetKeepScreenOn(false);
+      busyMessage = null;
+    }
+  }
+
+  async function confirmDeleteMod() {
+    if (!pendingDeleteMod) return;
+    const row = pendingDeleteMod;
+    pendingDeleteMod = null;
+    errorMessage = null;
+    noticeMessage = null;
+    busyMessage = `${t(locale, "syncDeleteModBtn")} (${row.mod_name ?? row.id})`;
+    safSetKeepScreenOn(true);
+    try {
+      const res = await invoke<SyncModActionResult>("sync_delete_mod", {
+        itemId: row.id,
+      });
+      if (res.use_saf && res.source_root && res.old_rel_path && isAndroidSafAvailable()) {
+        const bkpTmp = await invoke<string>("sync_get_temp_dir", { prefix: "mod_del_bkp" });
+        try {
+          const exp = await safExportTreeSubdirToCache(res.source_root, res.old_rel_path, bkpTmp);
+          if (exp.ok && exp.exists) {
+            await invoke("sync_create_backup_from_dir", {
+              kind: "mod",
+              itemId: row.id,
+              gameName: res.game_name,
+              dirPath: bkpTmp,
+              sourceRoot: res.source_root,
+              relPath: res.old_rel_path,
+            });
+          }
+        } finally {
+          await invoke("cleanup_local_dir", { path: bkpTmp }).catch(() => {});
+        }
+        const del = await safDeleteRelPath(res.source_root, res.old_rel_path);
+        if (!del.ok) {
+          throw new Error(del.error ?? "Failed to delete mod from Android SAF");
+        }
+        await invoke("sync_remove_saf_item", { kind: "mod", itemId: row.id });
+      }
+      await refreshFromCache();
+    } catch (err) {
+      errorMessage = String(err);
+    } finally {
+      safSetKeepScreenOn(false);
+      busyMessage = null;
     }
   }
 
@@ -1499,8 +1844,23 @@
   </div>
 
   {#if subTab === "backups"}
-    <!-- Backups list with 1-click Restore -->
+    <!-- Backups list with total size, retention prune, and 1-click Restore -->
     <section class="flex flex-col gap-2.5">
+      {#if backups.length > 0}
+        <div class="neo-box p-3 flex items-center justify-between gap-2 flex-wrap bg-[var(--surface-alt)]">
+          <div class="text-xs font-mono font-bold text-[var(--ink)]">
+            {t(locale, "syncBackupsTotalSize")}: {backups.length} • {formatBytes(totalBackupsBytes)}
+          </div>
+          <button
+            type="button"
+            onclick={pruneOlderBackups}
+            disabled={Boolean(busyMessage)}
+            class="neo-btn px-3 py-1 text-xs bg-[var(--surface)] text-[var(--ink)]"
+          >
+            {t(locale, "syncPruneBackupsBtn")}
+          </button>
+        </div>
+      {/if}
       {#if backups.length === 0}
         <div class="neo-box p-5 text-xs font-bold text-[var(--muted)]">
           {t(locale, "syncBackupsEmpty")}
@@ -1523,7 +1883,16 @@
                 {bkp.item_id} • {formatDate(0, bkp.created_at)} • {formatBytes(bkp.size_bytes)}
               </div>
             </div>
-            <div class="flex items-center gap-2 w-full sm:w-auto">
+            <div class="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+              {#if !host.is_android}
+                <button
+                  type="button"
+                  onclick={() => openFolder(bkp.zip_path)}
+                  class="neo-btn px-2.5 py-1.5 text-xs bg-[var(--surface-alt)] text-[var(--ink)]"
+                >
+                  {t(locale, "syncOpenFolderBtn")}
+                </button>
+              {/if}
               <button
                 type="button"
                 onclick={() => (pendingRestore = bkp)}
@@ -1592,6 +1961,16 @@
       </div>
 
       <div class="flex items-center gap-2 w-full sm:w-auto flex-wrap">
+        {#if subTab === "saves"}
+          <button
+            type="button"
+            onclick={startImportSaveZip}
+            disabled={Boolean(busyMessage)}
+            class="neo-btn px-3 py-1.5 text-xs bg-[var(--surface-alt)] text-[var(--ink)] w-full sm:w-auto"
+          >
+            {t(locale, "syncImportZipBtn")}
+          </button>
+        {/if}
         {#if comparison && batchNewerPlan.length > 0}
           <button
             type="button"
@@ -1713,10 +2092,20 @@
                 {#each group.mods as row (row.id)}
                   <div class="bg-[var(--surface)] border-2 border-[var(--frame)] p-3 flex flex-col gap-2.5">
                     <div class="flex items-start justify-between gap-2 flex-wrap">
-                      <div class="min-w-0 flex flex-col gap-0.5">
+                      <div class="min-w-0 flex items-center gap-1.5 flex-wrap">
                         <span class="text-xs font-black font-mono text-[var(--ink)] break-all">
                           {row.mod_name ?? row.id}
                         </span>
+                        {#if row.local?.disabled}
+                          <span class="px-1.5 py-0.5 text-[10px] font-black uppercase bg-[var(--accent-coral)] text-[#111318]">
+                            {t(locale, "syncModDisabledBadge")}
+                          </span>
+                        {/if}
+                        {#if isBatchIgnored(row)}
+                          <span class="px-1.5 py-0.5 text-[10px] font-black uppercase border border-[var(--frame)] bg-[var(--surface-alt)] text-[var(--muted)]">
+                            {t(locale, "syncIgnoredBatchBadge")}
+                          </span>
+                        {/if}
                       </div>
                       {#if comparison}
                         <span class="shrink-0 px-2 py-0.5 text-[10px] font-black uppercase {statusBadgeClass(row.status)}">
@@ -1765,13 +2154,13 @@
                       </div>
                     </div>
 
-                    {#if comparison}
-                      <div class="flex flex-col sm:flex-row gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      {#if comparison}
                         <button
                           type="button"
                           disabled={!row.local || Boolean(busyMessage)}
                           onclick={() => requestTransfer("push", row)}
-                          class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-sky)] text-[#111318] disabled:opacity-40 w-full sm:w-auto"
+                          class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-sky)] text-[#111318] disabled:opacity-40"
                         >
                           {t(locale, "syncPushBtn")}
                         </button>
@@ -1779,12 +2168,51 @@
                           type="button"
                           disabled={!row.remote || Boolean(busyMessage)}
                           onclick={() => requestTransfer("pull", row)}
-                          class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318] disabled:opacity-40 w-full sm:w-auto"
+                          class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318] disabled:opacity-40"
                         >
                           {t(locale, "syncPullBtn")}
                         </button>
-                      </div>
-                    {/if}
+                        <button
+                          type="button"
+                          disabled={Boolean(busyMessage)}
+                          onclick={() => toggleBatchIgnore(row)}
+                          class="neo-btn px-2.5 py-1.5 text-[11px] bg-[var(--surface-alt)] text-[var(--ink)]"
+                        >
+                          {isBatchIgnored(row)
+                            ? t(locale, "syncUnignoreBatchBtn")
+                            : t(locale, "syncIgnoreBatchBtn")}
+                        </button>
+                      {/if}
+                      {#if row.local}
+                        <button
+                          type="button"
+                          disabled={Boolean(busyMessage)}
+                          onclick={() => toggleModDisabled(row)}
+                          class="neo-btn px-2.5 py-1.5 text-[11px] bg-[var(--surface-alt)] text-[var(--ink)]"
+                        >
+                          {row.local.disabled
+                            ? t(locale, "syncEnableModBtn")
+                            : t(locale, "syncDisableModBtn")}
+                        </button>
+                        {#if !host.is_android && row.local.local_path}
+                          <button
+                            type="button"
+                            onclick={() => openFolder(row.local?.local_path)}
+                            class="neo-btn px-2.5 py-1.5 text-[11px] bg-[var(--surface-alt)] text-[var(--ink)]"
+                          >
+                            {t(locale, "syncOpenFolderBtn")}
+                          </button>
+                        {/if}
+                        <button
+                          type="button"
+                          disabled={Boolean(busyMessage)}
+                          onclick={() => (pendingDeleteMod = row)}
+                          class="neo-btn neo-btn-dark-border px-2.5 py-1.5 text-[11px] bg-[var(--accent-coral)] text-[#111318]"
+                        >
+                          {t(locale, "syncDeleteModBtn")}
+                        </button>
+                      {/if}
+                    </div>
                   </div>
                 {/each}
               </div>
@@ -1798,7 +2226,14 @@
           <article class="neo-box p-3.5 flex flex-col gap-3">
             <div class="flex items-start justify-between gap-2 flex-wrap">
               <div class="min-w-0 flex flex-col gap-0.5">
-                <div class="text-sm font-black text-[var(--ink)] break-words">{row.game_name}</div>
+                <div class="text-sm font-black text-[var(--ink)] break-words flex items-center gap-1.5 flex-wrap">
+                  <span>{row.game_name}</span>
+                  {#if isBatchIgnored(row)}
+                    <span class="px-1.5 py-0.5 text-[10px] font-black uppercase border border-[var(--frame)] bg-[var(--surface-alt)] text-[var(--muted)]">
+                      {t(locale, "syncIgnoredBatchBadge")}
+                    </span>
+                  {/if}
+                </div>
                 <div class="flex items-center gap-2 flex-wrap text-[11px] font-mono text-[var(--muted)]">
                   <span>{row.title_id}</span>
                   {#if row.mod_name}
@@ -1856,13 +2291,13 @@
               </div>
             </div>
 
-            {#if comparison}
-              <div class="flex flex-col sm:flex-row gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              {#if comparison}
                 <button
                   type="button"
                   disabled={!row.local || Boolean(busyMessage)}
                   onclick={() => requestTransfer("push", row)}
-                  class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-sky)] text-[#111318] disabled:opacity-40 w-full sm:w-auto"
+                  class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-sky)] text-[#111318] disabled:opacity-40"
                 >
                   {t(locale, "syncPushBtn")}
                 </button>
@@ -1870,12 +2305,41 @@
                   type="button"
                   disabled={!row.remote || Boolean(busyMessage)}
                   onclick={() => requestTransfer("pull", row)}
-                  class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318] disabled:opacity-40 w-full sm:w-auto"
+                  class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318] disabled:opacity-40"
                 >
                   {t(locale, "syncPullBtn")}
                 </button>
-              </div>
-            {/if}
+                <button
+                  type="button"
+                  disabled={Boolean(busyMessage)}
+                  onclick={() => toggleBatchIgnore(row)}
+                  class="neo-btn px-2.5 py-1.5 text-[11px] bg-[var(--surface-alt)] text-[var(--ink)]"
+                >
+                  {isBatchIgnored(row)
+                    ? t(locale, "syncUnignoreBatchBtn")
+                    : t(locale, "syncIgnoreBatchBtn")}
+                </button>
+              {/if}
+              {#if row.local}
+                <button
+                  type="button"
+                  disabled={Boolean(busyMessage)}
+                  onclick={() => exportSaveZip(row)}
+                  class="neo-btn px-2.5 py-1.5 text-[11px] bg-[var(--surface-alt)] text-[var(--ink)]"
+                >
+                  {t(locale, "syncExportZipBtn")}
+                </button>
+                {#if !host.is_android && row.local.local_path}
+                  <button
+                    type="button"
+                    onclick={() => openFolder(row.local?.local_path)}
+                    class="neo-btn px-2.5 py-1.5 text-[11px] bg-[var(--surface-alt)] text-[var(--ink)]"
+                  >
+                    {t(locale, "syncOpenFolderBtn")}
+                  </button>
+                {/if}
+              {/if}
+            </div>
           </article>
         {/each}
       </div>
@@ -2184,6 +2648,106 @@
           class="neo-btn neo-btn-dark-border px-4 py-1.5 text-xs bg-[var(--accent-yellow)] text-[#111318]"
         >
           {t(locale, "syncRestoreBtn")}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Delete Mod Confirmation Modal -->
+{#if pendingDeleteMod}
+  <div
+    role="presentation"
+    transition:fade={{ duration: 150 }}
+    onclick={(ev) => {
+      if (ev.target === ev.currentTarget) pendingDeleteMod = null;
+    }}
+    class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2 sm:p-4"
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      transition:fly={{ y: 18, duration: 190, easing: cubicOut }}
+      class="neo-box w-full max-w-md flex flex-col overflow-hidden"
+    >
+      <div class="border-b-2 border-[var(--frame)] px-4 py-3 bg-[var(--surface)] font-black uppercase text-sm">
+        {t(locale, "syncDeleteModConfirmTitle")}
+      </div>
+      <div class="px-4 py-3 flex flex-col gap-2 text-xs">
+        <div class="font-black text-[var(--ink)]">{pendingDeleteMod.game_name}</div>
+        <div class="font-mono text-[11px] text-[var(--muted)] break-all">
+          {pendingDeleteMod.mod_name ?? pendingDeleteMod.id}
+        </div>
+        <p class="font-bold text-[var(--ink)]">{t(locale, "syncDeleteModConfirmBody")}</p>
+      </div>
+      <div class="border-t-2 border-[var(--frame)] px-4 py-3 bg-[var(--surface)] flex justify-end gap-2">
+        <button
+          type="button"
+          onclick={() => (pendingDeleteMod = null)}
+          class="neo-btn px-3 py-1.5 text-xs bg-[var(--surface-alt)] text-[var(--ink)]"
+        >
+          {t(locale, "syncCancel")}
+        </button>
+        <button
+          type="button"
+          onclick={confirmDeleteMod}
+          class="neo-btn neo-btn-dark-border px-4 py-1.5 text-xs bg-[var(--accent-coral)] text-[#111318]"
+        >
+          {t(locale, "syncDeleteModBtn")}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Import Save ZIP Modal -->
+{#if pendingImportSave}
+  <div
+    role="presentation"
+    transition:fade={{ duration: 150 }}
+    onclick={(ev) => {
+      if (ev.target === ev.currentTarget) pendingImportSave = null;
+    }}
+    class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2 sm:p-4"
+  >
+    <div
+      role="dialog"
+      aria-modal="true"
+      transition:fly={{ y: 18, duration: 190, easing: cubicOut }}
+      class="neo-box w-full max-w-md flex flex-col overflow-hidden"
+    >
+      <div class="border-b-2 border-[var(--frame)] px-4 py-3 bg-[var(--surface)] font-black uppercase text-sm">
+        {t(locale, "syncImportZipTitle")}
+      </div>
+      <div class="px-4 py-3 flex flex-col gap-2.5 text-xs">
+        <div class="font-mono text-[11px] text-[var(--muted)] break-all">
+          {pendingImportSave.zipPath}
+        </div>
+        <label class="flex flex-col gap-1 font-bold text-[var(--ink)]">
+          <span>{t(locale, "syncImportZipTidLabel")}</span>
+          <input
+            type="text"
+            maxlength="16"
+            placeholder="010074F013262000"
+            bind:value={pendingImportSave.titleId}
+            class="bg-[var(--bg)] border-2 border-[var(--frame)] px-2.5 py-2 text-xs font-mono uppercase text-[var(--ink)]"
+          />
+        </label>
+      </div>
+      <div class="border-t-2 border-[var(--frame)] px-4 py-3 bg-[var(--surface)] flex justify-end gap-2">
+        <button
+          type="button"
+          onclick={() => (pendingImportSave = null)}
+          class="neo-btn px-3 py-1.5 text-xs bg-[var(--surface-alt)] text-[var(--ink)]"
+        >
+          {t(locale, "syncCancel")}
+        </button>
+        <button
+          type="button"
+          onclick={confirmImportSaveZip}
+          class="neo-btn neo-btn-dark-border px-4 py-1.5 text-xs bg-[var(--accent-mint)] text-[#111318]"
+        >
+          {t(locale, "syncImportZipConfirm")}
         </button>
       </div>
     </div>

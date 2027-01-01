@@ -24,6 +24,7 @@ use super::titles::builtin_switch_title;
 
 const MAX_CONTENT_HASH_BYTES: u64 = 64 * 1024 * 1024;
 const RYUJINX_EXTRADATA_SIZE: usize = 0x4000;
+pub const DISABLED_MODS_DIR_NAME: &str = ".unburger_disabled_mods";
 
 #[derive(Debug, Clone)]
 pub struct DirStats {
@@ -520,6 +521,7 @@ struct ModScanJob {
     dir: PathBuf,
     norm_root: PathBuf,
     root_str: String,
+    disabled: bool,
 }
 
 fn parallel_map<T: Send, R: Send>(
@@ -722,6 +724,7 @@ pub fn scan_switch_saves_in_roots_cached(
                 rel_path: rel,
                 local_path: Some(job.dir.to_string_lossy().to_string()),
                 profile_id: job.profile_id,
+                disabled: false,
             },
             job.is_primary,
         ))
@@ -823,6 +826,7 @@ pub fn scan_switch_mods_in_roots(
                         dir: mod_path,
                         norm_root: norm_root.clone(),
                         root_str: root_str.clone(),
+                        disabled: false,
                     });
                 }
             } else {
@@ -837,7 +841,47 @@ pub fn scan_switch_mods_in_roots(
                     dir: tid_path,
                     norm_root: norm_root.clone(),
                     root_str: root_str.clone(),
+                    disabled: false,
                 });
+            }
+        }
+
+        // 1b. Also scan mods parked in <norm_root>/.unburger_disabled_mods/<TitleID>/<mod_folder>.
+        let disabled_base = norm_root.join(DISABLED_MODS_DIR_NAME);
+        if disabled_base.is_dir()
+            && let Ok(tid_entries) = fs::read_dir(&disabled_base)
+        {
+            for tid_entry in tid_entries.flatten() {
+                let tid_path = tid_entry.path();
+                if !tid_path.is_dir() {
+                    continue;
+                }
+                let tid = tid_entry.file_name().to_string_lossy().to_ascii_uppercase();
+                if !is_valid_switch_title_id(&tid) {
+                    continue;
+                }
+                let Ok(mod_entries) = fs::read_dir(&tid_path) else {
+                    continue;
+                };
+                for mod_entry in mod_entries.flatten() {
+                    let mod_path = mod_entry.path();
+                    if !mod_path.is_dir() {
+                        continue;
+                    }
+                    let mod_folder = mod_entry.file_name().to_string_lossy().to_string();
+                    if mod_folder.starts_with('.') || !seen_dirs.insert(mod_path.clone()) {
+                        continue;
+                    }
+                    jobs.push(ModScanJob {
+                        id: format!("{tid}/{mod_folder}"),
+                        tid: tid.clone(),
+                        mod_folder,
+                        dir: mod_path,
+                        norm_root: norm_root.clone(),
+                        root_str: root_str.clone(),
+                        disabled: true,
+                    });
+                }
             }
         }
     }
@@ -875,6 +919,7 @@ pub fn scan_switch_mods_in_roots(
                 dir: found,
                 norm_root: base,
                 root_str: inst.install_path.clone(),
+                disabled: false,
             });
         }
     }
@@ -905,6 +950,7 @@ pub fn scan_switch_mods_in_roots(
             rel_path: rel,
             local_path: Some(job.dir.to_string_lossy().to_string()),
             profile_id: None,
+            disabled: job.disabled,
         })
     });
 
@@ -912,7 +958,10 @@ pub fn scan_switch_mods_in_roots(
     for item in computed.into_iter().flatten() {
         let key = item.id.to_ascii_uppercase();
         match by_id.get(&key) {
-            Some(existing) if existing.last_modified_ms >= item.last_modified_ms => {}
+            Some(existing) if !existing.disabled && item.disabled => {}
+            Some(existing)
+                if existing.disabled == item.disabled
+                    && existing.last_modified_ms >= item.last_modified_ms => {}
             _ => {
                 by_id.insert(key, item);
             }
@@ -976,6 +1025,7 @@ pub fn build_sync_item_from_dir(
         rel_path,
         local_path,
         profile_id,
+        disabled: false,
     }))
 }
 
@@ -1435,6 +1485,41 @@ pub fn delete_sync_backup(backups_root: &Path, zip_path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Prune oldest sync backups per `(kind, item_id)` exceeding `max_saves` / `max_mods`.
+/// A limit of `0` disables pruning for that kind. Returns `(removed_count, freed_bytes)`.
+pub fn prune_sync_backups(
+    backups_root: &Path,
+    max_saves: usize,
+    max_mods: usize,
+) -> Result<(usize, u64)> {
+    let records = list_sync_backups(backups_root)?;
+    let mut grouped: BTreeMap<(SyncKind, String), Vec<SyncBackupRecord>> = BTreeMap::new();
+    for rec in records {
+        let key = (rec.kind, rec.item_id.to_ascii_uppercase());
+        grouped.entry(key).or_default().push(rec);
+    }
+
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    for ((kind, _), mut items) in grouped {
+        let limit = match kind {
+            SyncKind::Save => max_saves,
+            SyncKind::Mod => max_mods,
+        };
+        if limit == 0 || items.len() <= limit {
+            continue;
+        }
+        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        for stale in items.into_iter().skip(limit) {
+            if delete_sync_backup(backups_root, &stale.zip_path).is_ok() {
+                removed += 1;
+                freed = freed.saturating_add(stale.size_bytes);
+            }
+        }
+    }
+    Ok((removed, freed))
+}
+
 /// Restore a backup ZIP directly on Desktop into its recorded target directory.
 pub fn restore_sync_backup_desktop(
     backups_root: &Path,
@@ -1716,4 +1801,87 @@ pub fn resolve_desktop_target_dir(
             })
         }
     }
+}
+
+/// Move a desktop Switch mod between its active emulator folder and `<emu_root>/.unburger_disabled_mods/<TID>/<mod>`.
+pub fn toggle_mod_disabled_desktop(
+    current_dir: &Path,
+    source_root: &Path,
+    title_id: &str,
+    mod_folder: &str,
+    currently_disabled: bool,
+) -> Result<PathBuf> {
+    if !current_dir.is_dir() {
+        return Err(CoreError::NotFound(format!(
+            "mod directory not found: {}",
+            current_dir.display()
+        )));
+    }
+    let tid = title_id.trim().to_ascii_uppercase();
+    if !is_valid_switch_title_id(&tid)
+        || mod_folder.trim().is_empty()
+        || mod_folder == "."
+        || mod_folder == ".."
+        || mod_folder.contains('/')
+        || mod_folder.contains('\\')
+    {
+        return Err(CoreError::SwitchTarget(format!(
+            "invalid mod toggle target: {title_id}/{mod_folder}"
+        )));
+    }
+    let (norm, layout) = detect_switch_layout(source_root)
+        .unwrap_or_else(|| (source_root.to_path_buf(), SwitchLayoutKind::YuzuFamily));
+    let dest = if currently_disabled {
+        match layout {
+            SwitchLayoutKind::YuzuFamily => norm.join("load").join(&tid).join(mod_folder),
+            SwitchLayoutKind::RyujinxFamily => {
+                norm.join("mods").join("contents").join(&tid).join(mod_folder)
+            }
+            SwitchLayoutKind::AtmosphereSd => norm.join("atmosphere").join("contents").join(&tid),
+            SwitchLayoutKind::DirectModRoot => norm.join(&tid).join(mod_folder),
+        }
+    } else {
+        norm.join(DISABLED_MODS_DIR_NAME).join(&tid).join(mod_folder)
+    };
+
+    if dest == current_dir {
+        return Ok(dest);
+    }
+    if dest.exists() {
+        fs::remove_dir_all(&dest)?;
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::rename(current_dir, &dest).is_err() {
+        copy_dir_recursive(current_dir, &dest)?;
+        let _ = fs::remove_dir_all(current_dir);
+    }
+    Ok(dest)
+}
+
+/// Delete a desktop mod directory after creating a timestamped backup in `backups_root`.
+pub fn delete_mod_desktop(
+    target_dir: &Path,
+    backups_root: &Path,
+    item_id: &str,
+    game_name: &str,
+) -> Result<Option<PathBuf>> {
+    if !target_dir.is_dir() {
+        return Err(CoreError::NotFound(format!(
+            "mod directory not found: {}",
+            target_dir.display()
+        )));
+    }
+    let backup = create_sync_backup(
+        backups_root,
+        SyncKind::Mod,
+        item_id,
+        game_name,
+        target_dir,
+        None,
+        None,
+    )?;
+    fs::remove_dir_all(target_dir)?;
+    Ok(backup)
 }

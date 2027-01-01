@@ -16,13 +16,16 @@ pub use names::{
     generate_auth_token, generate_device_id, generate_japanese_name, generate_pairing_pin,
 };
 pub use protocol::{
-    load_configured_sync_port, load_or_create_identity, load_paired_peers, load_preferred_profile,
-    remove_paired_peer, save_paired_peers, upsert_paired_peer, DeviceIdentity, DiscoveredPeer,
+    load_backup_retention, load_batch_ignored_ids, load_configured_sync_port,
+    load_or_create_identity, load_paired_peers, load_preferred_profile, remove_paired_peer,
+    save_batch_ignored_ids, save_paired_peers, upsert_paired_peer, DeviceIdentity, DiscoveredPeer,
     PairRequest, PairResponse, PairedPeer, ServerInfoResponse, SwitchProfileInfo, SyncBackupRecord,
     SyncCompareStatus, SyncConflictInfo, SyncInventory, SyncItem, SyncItemComparison, SyncKind,
-    SyncTransferResult, SETTING_CUSTOM_MOD_DIR, SETTING_CUSTOM_SAVE_DIR, SETTING_DEVICE_ID,
-    SETTING_DEVICE_NAME, SETTING_PAIRED_PEERS, SETTING_PREFERRED_PROFILE, SETTING_SAVE_HASH_CACHE,
-    SETTING_SYNC_PORT, SYNC_DEFAULT_PORT, SYNC_DISCOVERY_PORT,
+    SyncTransferResult, DEFAULT_BACKUP_MAX_MODS, DEFAULT_BACKUP_MAX_SAVES,
+    SETTING_BACKUP_MAX_MODS, SETTING_BACKUP_MAX_SAVES, SETTING_BATCH_IGNORED_IDS,
+    SETTING_CUSTOM_MOD_DIR, SETTING_CUSTOM_SAVE_DIR, SETTING_DEVICE_ID, SETTING_DEVICE_NAME,
+    SETTING_PAIRED_PEERS, SETTING_PREFERRED_PROFILE, SETTING_SAVE_HASH_CACHE, SETTING_SYNC_PORT,
+    SYNC_DEFAULT_PORT, SYNC_DISCOVERY_PORT,
 };
 pub use server::{
     constant_time_eq, percent_decode, percent_encode, start_sync_server, BoxFuture,
@@ -32,13 +35,14 @@ pub use storage::{
     apply_zip_to_directory, apply_zip_to_directory_with_progress, build_catalog_title_map,
     build_sync_item_from_dir, compare_item_lists, compute_file_sha256, compute_mod_dir_stats,
     compute_save_dir_stats, compute_save_dir_stats_cached, copy_dir_recursive, create_sync_backup,
-    delete_sync_backup, find_preferred_yuzu_profile_dir, find_yuzu_save_zero_root, is_profile_hex,
-    list_switch_profiles, list_sync_backups, load_backup_record, load_save_hash_cache,
-    pack_directory_to_zip, pack_directory_to_zip_with_progress, prepare_restore_backup_for_saf,
+    delete_mod_desktop, delete_sync_backup, find_preferred_yuzu_profile_dir,
+    find_yuzu_save_zero_root, is_profile_hex, list_switch_profiles, list_sync_backups,
+    load_backup_record, load_save_hash_cache, pack_directory_to_zip,
+    pack_directory_to_zip_with_progress, prepare_restore_backup_for_saf, prune_sync_backups,
     resolve_desktop_target_dir, resolve_game_name, restore_sync_backup_desktop, safe_backup_slug,
     save_save_hash_cache, scan_switch_mods_in_roots, scan_switch_saves_in_roots,
-    scan_switch_saves_in_roots_cached, unpack_zip_safely, unpack_zip_safely_with_progress,
-    DirStats,
+    scan_switch_saves_in_roots_cached, toggle_mod_disabled_desktop, unpack_zip_safely,
+    unpack_zip_safely_with_progress, DirStats, DISABLED_MODS_DIR_NAME,
 };
 pub use titles::{builtin_switch_title, clean_switch_title};
 
@@ -531,5 +535,60 @@ mod tests {
             builtin_switch_title("0100F2C0115B6000"),
             Some("The Legend of Zelda: Tears of the Kingdom")
         );
+    }
+
+    #[test]
+    fn toggle_and_delete_mod_with_backup_and_pruning() {
+        let tmp = tempdir().unwrap();
+        let emu = tmp.path().join("eden");
+        let backups = tmp.path().join("backups");
+        let tid = "010074F013262000";
+        let mod_dir = emu.join("load").join(tid).join("MyMod");
+        fs::create_dir_all(mod_dir.join("romfs")).unwrap();
+        fs::write(mod_dir.join("romfs").join("data.bin"), b"hello").unwrap();
+
+        // Disable mod -> moved into .unburger_disabled_mods
+        let disabled_dir = toggle_mod_disabled_desktop(&mod_dir, &emu, tid, "MyMod", false).unwrap();
+        assert!(!mod_dir.exists());
+        assert!(disabled_dir.is_dir());
+
+        let titles = BTreeMap::new();
+        let scanned_disabled =
+            scan_switch_mods_in_roots(std::slice::from_ref(&emu), &[], &titles).unwrap();
+        assert_eq!(scanned_disabled.len(), 1);
+        assert!(scanned_disabled[0].disabled);
+
+        // Re-enable mod -> back in load/<TID>/MyMod
+        let enabled_dir = toggle_mod_disabled_desktop(&disabled_dir, &emu, tid, "MyMod", true).unwrap();
+        assert_eq!(enabled_dir, mod_dir);
+        assert!(mod_dir.is_dir());
+        let scanned_enabled =
+            scan_switch_mods_in_roots(std::slice::from_ref(&emu), &[], &titles).unwrap();
+        assert_eq!(scanned_enabled.len(), 1);
+        assert!(!scanned_enabled[0].disabled);
+
+        // Create 3 backups then delete mod (4th backup), then prune down to 2
+        for _ in 0..3 {
+            let _ = create_sync_backup(
+                &backups,
+                SyncKind::Mod,
+                &format!("{tid}/MyMod"),
+                "Xenoblade 3",
+                &mod_dir,
+                None,
+                None,
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let del_bkp = delete_mod_desktop(&mod_dir, &backups, &format!("{tid}/MyMod"), "Xenoblade 3").unwrap();
+        assert!(del_bkp.is_some());
+        assert!(!mod_dir.exists());
+        assert_eq!(list_sync_backups(&backups).unwrap().len(), 4);
+
+        let (removed, freed) = prune_sync_backups(&backups, 5, 2).unwrap();
+        assert_eq!(removed, 2);
+        assert!(freed > 0);
+        assert_eq!(list_sync_backups(&backups).unwrap().len(), 2);
     }
 }

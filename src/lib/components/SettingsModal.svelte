@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { open } from "@tauri-apps/plugin-dialog";
   import { cubicOut } from "svelte/easing";
   import { fade, fly } from "svelte/transition";
@@ -66,6 +67,8 @@
   let draftNewSw2 = $state("");
   let draftProfile = $state("");
   let draftSyncPort = $state("39445");
+  let draftBackupMaxSaves = $state("5");
+  let draftBackupMaxMods = $state("2");
 
   $effect(() => {
     draftLocale = locale;
@@ -78,6 +81,16 @@
     draftSw2Dirs = [...switch2Dirs];
     draftProfile = preferredProfile;
     draftSyncPort = String(syncPort || 39445);
+    invoke<{ backup_max_saves?: number; backup_max_mods?: number }>("sync_get_status")
+      .then((st) => {
+        if (typeof st?.backup_max_saves === "number") {
+          draftBackupMaxSaves = String(st.backup_max_saves);
+        }
+        if (typeof st?.backup_max_mods === "number") {
+          draftBackupMaxMods = String(st.backup_max_mods);
+        }
+      })
+      .catch(() => {});
   });
 
   function appendUnique(list: string[], value: string): string[] {
@@ -138,6 +151,18 @@
       Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535
         ? parsedPort
         : 39445;
+    const parsedMaxSaves = Number.parseInt(String(draftBackupMaxSaves).trim(), 10);
+    const parsedMaxMods = Number.parseInt(String(draftBackupMaxMods).trim(), 10);
+    const validMaxSaves = Number.isInteger(parsedMaxSaves) && parsedMaxSaves >= 0 ? parsedMaxSaves : 5;
+    const validMaxMods = Number.isInteger(parsedMaxMods) && parsedMaxMods >= 0 ? parsedMaxMods : 2;
+    try {
+      await invoke("sync_set_backup_retention", {
+        maxSaves: validMaxSaves,
+        maxMods: validMaxMods,
+      });
+    } catch {
+      // Non-fatal if sync retention cannot be saved right now.
+    }
     await onSave({
       locale: draftLocale,
       theme: draftTheme,
@@ -462,6 +487,35 @@
               </button>
             </div>
             <p class="text-[11px] text-[var(--muted)]">{t(locale, "syncPortHint")}</p>
+          </div>
+
+          <div class="pt-2 mt-1 border-t border-[var(--frame)]/40 flex flex-col gap-1.5">
+            <div class="text-xs font-bold uppercase text-[var(--muted)]">
+              {t(locale, "settingsBackupRetentionTitle")}
+            </div>
+            <div class="flex flex-wrap items-end gap-3">
+              <label class="flex flex-col gap-1 text-[11px] font-bold text-[var(--ink)]">
+                <span>{t(locale, "settingsBackupMaxSaves")}</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="999"
+                  bind:value={draftBackupMaxSaves}
+                  class="w-24 bg-[var(--bg)] border-2 border-[var(--frame)] px-2.5 py-1.5 text-xs font-mono text-[var(--ink)]"
+                />
+              </label>
+              <label class="flex flex-col gap-1 text-[11px] font-bold text-[var(--ink)]">
+                <span>{t(locale, "settingsBackupMaxMods")}</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="999"
+                  bind:value={draftBackupMaxMods}
+                  class="w-24 bg-[var(--bg)] border-2 border-[var(--frame)] px-2.5 py-1.5 text-xs font-mono text-[var(--ink)]"
+                />
+              </label>
+            </div>
+            <p class="text-[11px] text-[var(--muted)]">{t(locale, "settingsBackupUnlimitedHint")}</p>
           </div>
         </div>
       </details>

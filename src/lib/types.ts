@@ -261,6 +261,7 @@ export interface SyncItem {
   rel_path: string;
   local_path?: string | null;
   profile_id?: string | null;
+  disabled?: boolean;
 }
 
 export interface SwitchProfileInfo {
@@ -363,6 +364,38 @@ export interface SyncStatusPayload {
   preferred_profile: string;
   configured_roots: string[];
   detected_profiles: SwitchProfileInfo[];
+  backup_max_saves: number;
+  backup_max_mods: number;
+  batch_ignored_ids: string[];
+}
+
+export interface SyncPruneResult {
+  removed: number;
+  freed_bytes: number;
+}
+
+export interface SyncModActionResult {
+  ok: boolean;
+  use_saf: boolean;
+  source_root?: string | null;
+  old_rel_path?: string | null;
+  new_rel_path?: string | null;
+  disabled: boolean;
+  game_name: string;
+  backup_path?: string | null;
+  message: string;
+}
+
+export interface UntrackedCatalogMod {
+  game_id: string;
+  game_title: string;
+  target_id: string;
+  platform_badge: PlatformBadge;
+  latest_version: string;
+  install_kind: string;
+  install_path: string;
+  title_id?: string | null;
+  mod_folder_name?: string | null;
 }
 
 export interface SyncLocalInventoryPayload {

@@ -13,7 +13,7 @@ use mod_core::catalog::{
 };
 #[cfg(not(target_os = "android"))]
 use mod_core::detect::{detect_pc_game_dir, discover_switch_emulators};
-use mod_core::detect::DetectedLocation;
+use mod_core::detect::{detect_untracked_catalog_mods, DetectedLocation, UntrackedCatalogMod};
 use mod_core::disc::{compute_disc_hashes, DiscHashes};
 use mod_core::download::DownloadManager;
 use mod_core::installer::{
@@ -809,6 +809,118 @@ async fn download_and_apply_app_update(
 }
 
 #[tauri::command]
+fn open_path_in_file_manager(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    if !target.exists() {
+        return Err(format!("Path does not exist: {}", target.display()));
+    }
+    let dir = if target.is_dir() {
+        target
+    } else {
+        target
+            .parent()
+            .map(PathBuf::from)
+            .ok_or_else(|| "Cannot resolve parent directory".to_string())?
+    };
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = dir;
+        Err("Opening local folders is not supported on Android".to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new("explorer")
+                .arg(&dir)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&dir)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&dir)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AdoptDetectedModInput {
+    game_id: String,
+    target_id: String,
+    install_path: String,
+    install_kind: String,
+    tag: String,
+    version: String,
+    title_id: Option<String>,
+    mod_folder_name: Option<String>,
+}
+
+#[tauri::command]
+fn adopt_detected_mod(app: AppHandle, input: AdoptDetectedModInput) -> Result<i64, String> {
+    let (db_path, _, _) = app_paths(&app)?;
+    let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
+    store
+        .upsert_installation(&NewInstallation {
+            game_id: input.game_id,
+            target_id: input.target_id,
+            install_path: input.install_path,
+            install_kind: input.install_kind,
+            status: "installed".to_string(),
+            installed_tag: input.tag,
+            installed_version: input.version,
+            installed_asset: None,
+            installed_sha256: None,
+            source_disc_path: None,
+            output_disc_path: None,
+            title_id: input.title_id,
+            mod_folder_name: input.mod_folder_name,
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn detect_untracked_mods(
+    app: AppHandle,
+    catalog: CatalogIndex,
+    extra_switch_dirs: Vec<String>,
+) -> Result<Vec<UntrackedCatalogMod>, String> {
+    let (db_path, _, _) = app_paths(&app)?;
+    let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
+    let installations = store.list_installations().map_err(|e| e.to_string())?;
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for raw in extra_switch_dirs {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with("content://") {
+            let p = PathBuf::from(trimmed);
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    for det in discover_switch_emulators() {
+        if !roots.contains(&det.path) {
+            roots.push(det.path);
+        }
+    }
+
+    Ok(detect_untracked_catalog_mods(&catalog, &installations, &roots))
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err("Only http/https URLs are allowed".to_string());
@@ -889,6 +1001,9 @@ pub fn run() {
             cleanup_local_dir,
             download_and_apply_app_update,
             open_external_url,
+            open_path_in_file_manager,
+            adopt_detected_mod,
+            detect_untracked_mods,
             list_saved_locations,
             get_settings_map,
             set_setting,
@@ -900,17 +1015,25 @@ pub fn run() {
             sync_bridge::sync_set_custom_dir,
             sync_bridge::sync_set_preferred_profile,
             sync_bridge::sync_set_port,
+            sync_bridge::sync_set_backup_retention,
+            sync_bridge::sync_prune_backups,
+            sync_bridge::sync_toggle_batch_ignore,
             sync_bridge::sync_pair_peer,
             sync_bridge::sync_unpair_peer,
             sync_bridge::sync_list_local_inventory,
             sync_bridge::sync_set_android_saf_inventory,
             sync_bridge::sync_record_saf_applied_item,
+            sync_bridge::sync_remove_saf_item,
             sync_bridge::sync_complete_saf_bridge_request,
             sync_bridge::sync_fetch_peer_comparison,
             sync_bridge::sync_get_temp_dir,
             sync_bridge::sync_create_backup_from_dir,
             sync_bridge::sync_push_item,
             sync_bridge::sync_pull_item,
+            sync_bridge::sync_export_save_zip,
+            sync_bridge::sync_import_save_zip,
+            sync_bridge::sync_toggle_mod_disabled,
+            sync_bridge::sync_delete_mod,
             sync_bridge::sync_list_backups,
             sync_bridge::sync_restore_backup,
             sync_bridge::sync_delete_backup

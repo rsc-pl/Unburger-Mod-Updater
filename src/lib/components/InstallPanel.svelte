@@ -17,6 +17,7 @@
     safPullDocumentToCache,
     safPullFileToCache,
     safPushFileFromCache,
+    safSetKeepScreenOn,
     safSyncStagingToTree,
   } from "../androidSaf";
   import { resolveLocalized, t, type Locale } from "../i18n";
@@ -704,6 +705,7 @@
       }
     );
 
+    safSetKeepScreenOn(true);
     try {
       if (isPatchTarget && !sourceDiscPath.trim()) {
         throw new Error(t(locale, "discPickFilePrompt"));
@@ -738,6 +740,7 @@
       errorMessage = String(err);
       statusMessage = null;
     } finally {
+      safSetKeepScreenOn(false);
       busy = false;
       progressIndeterminate = false;
       unlistenProgress?.();
