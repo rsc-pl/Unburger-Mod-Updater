@@ -69,6 +69,48 @@ export interface SafProgressPayload {
   detail: string;
 }
 
+export interface SafSyncScannedItem {
+  id: string;
+  title_id: string;
+  mod_name?: string;
+  rel_path: string;
+  profile_id?: string;
+  size_bytes: number;
+  file_count: number;
+  last_modified_ms: number;
+  sha256: string;
+  source_root: string;
+}
+
+export interface SafSyncScanProfile {
+  profile_id: string;
+  save_count: number;
+  source_root: string;
+}
+
+export interface SafSyncScanResult {
+  ok: boolean;
+  layout?: string;
+  default_profile?: string;
+  profiles?: SafSyncScanProfile[];
+  saves?: SafSyncScannedItem[];
+  mods?: SafSyncScannedItem[];
+  error?: string;
+}
+
+export interface SafExportDirResult {
+  ok: boolean;
+  exists?: boolean;
+  files_copied?: number;
+  error?: string;
+}
+
+export interface SafReplaceDirResult {
+  ok: boolean;
+  files_written?: number;
+  error?: string;
+}
+
 interface NativeSafBridge {
   isAvailable(): boolean;
   getNativeLibDir(): string;
@@ -110,6 +152,20 @@ interface NativeSafBridge {
   ): void;
   listDiscFiles(callbackId: string, treeUri: string, extensionsJson: string): void;
   deleteRelPath(callbackId: string, treeUri: string, relPath: string): void;
+  setLanDiscoveryLock(enabled: boolean): void;
+  scanSwitchSyncTree(callbackId: string, treeUri: string, preferredProfile: string): void;
+  exportTreeSubdirToCache(
+    callbackId: string,
+    treeUri: string,
+    relSubPath: string,
+    destAbsDir: string
+  ): void;
+  replaceTreeSubdirFromStaging(
+    callbackId: string,
+    treeUri: string,
+    relSubPath: string,
+    stagingAbsDir: string
+  ): void;
 }
 
 declare global {
@@ -328,4 +384,45 @@ export function safListDiscFiles(
 
 export function safDeleteRelPath(treeUri: string, relPath: string): Promise<SafSimpleResult> {
   return callNative((b, id) => b.deleteRelPath(id, treeUri, relPath));
+}
+
+export function safSetLanDiscoveryLock(enabled: boolean): void {
+  const bridge = typeof window !== "undefined" ? window.UnburgerSaf : undefined;
+  if (!bridge?.setLanDiscoveryLock) return;
+  try {
+    bridge.setLanDiscoveryLock(enabled);
+  } catch {
+    // Ignore outside Android runtime.
+  }
+}
+
+export function safScanSwitchSyncTree(
+  treeUri: string,
+  preferredProfile = ""
+): Promise<SafSyncScanResult> {
+  return callNative((b, id) => b.scanSwitchSyncTree(id, treeUri, preferredProfile));
+}
+
+export function safExportTreeSubdirToCache(
+  treeUri: string,
+  relSubPath: string,
+  destAbsDir: string,
+  onProgress?: (p: SafProgressPayload) => void
+): Promise<SafExportDirResult> {
+  return callNative(
+    (b, id) => b.exportTreeSubdirToCache(id, treeUri, relSubPath, destAbsDir),
+    onProgress
+  );
+}
+
+export function safReplaceTreeSubdirFromStaging(
+  treeUri: string,
+  relSubPath: string,
+  stagingAbsDir: string,
+  onProgress?: (p: SafProgressPayload) => void
+): Promise<SafReplaceDirResult> {
+  return callNative(
+    (b, id) => b.replaceTreeSubdirFromStaging(id, treeUri, relSubPath, stagingAbsDir),
+    onProgress
+  );
 }

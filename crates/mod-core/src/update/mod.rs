@@ -31,6 +31,23 @@ pub struct UpdateSummary {
     pub app_update: Option<AppLatest>,
 }
 
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let core = cleaned.split(['-', '+']).next().unwrap_or(cleaned);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_app_version(latest: &str, current: &str) -> bool {
+    match (parse_semver_tuple(latest), parse_semver_tuple(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => latest.trim().trim_start_matches(['v', 'V']) != current.trim().trim_start_matches(['v', 'V']),
+    }
+}
+
 pub fn check_updates(
     catalog: &CatalogIndex,
     installations: &[InstallationRecord],
@@ -97,7 +114,7 @@ pub fn check_updates(
     let app_update = catalog
         .app_latest
         .as_ref()
-        .filter(|latest| latest.version.trim_start_matches('v') != current_app_version.trim_start_matches('v'))
+        .filter(|latest| is_newer_app_version(&latest.version, current_app_version))
         .cloned();
 
     UpdateSummary {
@@ -209,5 +226,15 @@ mod tests {
         assert_eq!(summary.items[1].kind, UpdateKind::UpToDate);
         assert_eq!(summary.items[2].kind, UpdateKind::Ignored);
         assert_eq!(summary.items[3].kind, UpdateKind::Orphaned);
+
+        let newer_local = check_updates(&cat, &installs, "linux-x64", "0.2.1");
+        assert!(newer_local.app_update.is_none());
+
+        let equal_local = check_updates(&cat, &installs, "linux-x64", "0.2.0");
+        assert!(equal_local.app_update.is_none());
+
+        assert!(!is_newer_app_version("0.1.4", "0.2.0"));
+        assert!(is_newer_app_version("0.2.0", "0.1.4"));
+        assert!(is_newer_app_version("0.10.0", "0.2.0"));
     }
 }

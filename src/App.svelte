@@ -13,11 +13,14 @@
   import InstallPanel from "./lib/components/InstallPanel.svelte";
   import SettingsModal from "./lib/components/SettingsModal.svelte";
   import AndroidPermissionsModal from "./lib/components/AndroidPermissionsModal.svelte";
+  import SyncPanel from "./lib/components/SyncPanel.svelte";
   import {
     isAndroidSafAvailable,
     safConfigureBackgroundChecks,
+    safExportTreeSubdirToCache,
     safInstallApk,
     safOpenExternalUrl,
+    safReplaceTreeSubdirFromStaging,
   } from "./lib/androidSaf";
   import { DEFAULT_CATALOG_URL } from "./lib/config";
   import { detectInitialLocale, formatUpdatesBanner, t, type Locale } from "./lib/i18n";
@@ -28,6 +31,9 @@
     HostInfo,
     InstallationRecord,
     PlatformBadge,
+    SwitchProfileInfo,
+    SyncSafBridgeRequestEvent,
+    SyncStatusPayload,
     UpdateSummary,
   } from "./lib/types";
 
@@ -35,7 +41,7 @@
     os: "linux",
     arch: "x86_64",
     host_key: "linux-x64",
-    app_version: "0.1.4",
+    app_version: "0.2.0",
     is_android: false,
   });
 
@@ -47,6 +53,9 @@
   let switch1Dirs = $state<string[]>([]);
   let separateSwitch2 = $state(false);
   let switch2Dirs = $state<string[]>([]);
+  let preferredProfile = $state("");
+  let detectedProfiles = $state<SwitchProfileInfo[]>([]);
+  let syncPort = $state(39445);
 
   function parseDirList(jsonStr: string | undefined, legacySingle: string | undefined): string[] {
     const out: string[] = [];
@@ -87,6 +96,7 @@
   let selectedGameId = $state<string | null>(null);
   let savedScrollY = $state(0);
   let showSettings = $state(false);
+  let showSync = $state(false);
   let showAndroidOnboarding = $state(false);
 
   let appUpdating = $state(false);
@@ -254,7 +264,7 @@
       }
       if (granted) {
         sendNotification({
-          title: t(locale, "updateNotificationTitle"),
+          title: t(locale, "appUpdateNotificationTitle"),
           body: formatUpdatesBanner(locale, count),
         });
       }
@@ -294,6 +304,8 @@
     switch1Dirs: string[];
     separateSwitch2: boolean;
     switch2Dirs: string[];
+    preferredProfile: string;
+    syncPort: number;
   }) {
     locale = vals.locale;
     theme = vals.theme;
@@ -303,6 +315,8 @@
     switch1Dirs = vals.switch1Dirs;
     separateSwitch2 = vals.separateSwitch2;
     switch2Dirs = vals.switch2Dirs;
+    preferredProfile = vals.preferredProfile;
+    syncPort = vals.syncPort;
     document.documentElement.dataset.theme = theme;
 
     try {
@@ -323,6 +337,8 @@
         }),
         invoke("set_setting", { key: "default_switch2_dir", value: switch2Dirs[0] ?? "" }),
         invoke("set_setting", { key: "switch2_dirs_json", value: JSON.stringify(switch2Dirs) }),
+        invoke("sync_set_preferred_profile", { profileId: preferredProfile }),
+        invoke("sync_set_port", { port: syncPort }),
       ]);
     } catch {
       // Ignore persistence errors outside Tauri runtime.
@@ -380,6 +396,8 @@
           "separate_switch2_emu",
           "default_switch2_dir",
           "switch2_dirs_json",
+          "sync_preferred_profile",
+          "sync_port",
           "android_onboarding_done",
         ],
       });
@@ -406,6 +424,61 @@
       switch1Dirs = parseDirList(saved.switch1_dirs_json, saved.default_switch1_dir);
       if (saved.separate_switch2_emu) separateSwitch2 = saved.separate_switch2_emu === "true";
       switch2Dirs = parseDirList(saved.switch2_dirs_json, saved.default_switch2_dir);
+      if (saved.sync_preferred_profile) preferredProfile = saved.sync_preferred_profile;
+      if (saved.sync_port) {
+        const p = Number.parseInt(saved.sync_port, 10);
+        if (Number.isInteger(p) && p >= 1024 && p <= 65535) syncPort = p;
+      }
+
+      try {
+        const st = await invoke<SyncStatusPayload>("sync_get_status");
+        detectedProfiles = st.detected_profiles;
+      } catch {
+        // Ignore if sync status is unavailable.
+      }
+
+      if (host.is_android && isAndroidSafAvailable()) {
+        listen<SyncSafBridgeRequestEvent>("sync://saf-bridge-request", async (ev) => {
+          const req = ev.payload;
+          try {
+            if (req.op === "export") {
+              const res = await safExportTreeSubdirToCache(
+                req.tree_uri,
+                req.rel_path,
+                req.local_dir
+              );
+              await invoke("sync_complete_saf_bridge_request", {
+                reqId: req.req_id,
+                ok: res.ok && Boolean(res.exists),
+                error: res.error ?? (res.exists ? null : "SAF folder not found"),
+              });
+            } else if (req.op === "replace") {
+              const res = await safReplaceTreeSubdirFromStaging(
+                req.tree_uri,
+                req.rel_path,
+                req.local_dir
+              );
+              await invoke("sync_complete_saf_bridge_request", {
+                reqId: req.req_id,
+                ok: res.ok,
+                error: res.error ?? null,
+              });
+            } else {
+              await invoke("sync_complete_saf_bridge_request", {
+                reqId: req.req_id,
+                ok: false,
+                error: `Unsupported SAF bridge op: ${req.op}`,
+              });
+            }
+          } catch (err) {
+            await invoke("sync_complete_saf_bridge_request", {
+              reqId: req.req_id,
+              ok: false,
+              error: String(err),
+            }).catch(() => {});
+          }
+        }).catch(() => {});
+      }
 
       if (host.is_android && isAndroidSafAvailable()) {
         safConfigureBackgroundChecks(notificationsEnabled, catalogUrl, host.db_path ?? "", locale);
@@ -489,6 +562,13 @@
           class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs bg-[var(--surface)] text-[var(--ink)]"
         >
           {t(locale, "settings")}
+        </button>
+        <button
+          type="button"
+          onclick={() => (showSync = !showSync)}
+          class="neo-btn neo-btn-dark-border px-3 py-1.5 text-xs {showSync ? 'bg-[var(--accent-mint)] text-[#111318]' : 'bg-[var(--surface)] text-[var(--ink)]'}"
+        >
+          {t(locale, "syncTab")}
         </button>
       </div>
     </header>
@@ -575,7 +655,19 @@
       </div>
     {/if}
 
-    {#if !catalogUrl}
+    {#if showSync}
+      <SyncPanel
+        {locale}
+        {host}
+        {switch1Dirs}
+        {switch2Dirs}
+        {preferredProfile}
+        {syncPort}
+        onOpenSettings={() => (showSettings = true)}
+        onBackToMods={() => (showSync = false)}
+        onProfilesUpdated={(profs) => (detectedProfiles = profs)}
+      />
+    {:else if !catalogUrl}
       <section class="neo-box p-6 flex flex-col items-start gap-3">
         <p class="text-sm font-bold text-[var(--ink)]">{t(locale, "catalogNotConfigured")}</p>
         <button
@@ -702,36 +794,49 @@
     {/if}
   </div>
 
-  <nav class="sm:hidden fixed bottom-0 left-0 right-0 h-14 bg-[var(--accent-yellow)] text-[#111] border-t-[3px] border-[#111] grid grid-cols-3 z-40">
+  <nav class="sm:hidden fixed bottom-0 left-0 right-0 h-14 bg-[var(--accent-yellow)] text-[#111] border-t-[3px] border-[#111] grid grid-cols-4 z-40">
     <button
       type="button"
       onclick={() => {
+        showSync = false;
         selectedGameId = null;
         navFilter = "all";
       }}
-      class="font-black uppercase text-xs border-r-2 border-[#111] {navFilter === 'all' && !selectedGameId ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
+      class="font-black uppercase text-xs border-r-2 border-[#111] {!showSync && navFilter === 'all' && !selectedGameId ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
     >
       {t(locale, "all")}
     </button>
     <button
       type="button"
       onclick={() => {
+        showSync = false;
         selectedGameId = null;
         navFilter = "updates";
       }}
-      class="font-black uppercase text-xs border-r-2 border-[#111] {navFilter === 'updates' && !selectedGameId ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
+      class="font-black uppercase text-xs border-r-2 border-[#111] {!showSync && navFilter === 'updates' && !selectedGameId ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
     >
       {t(locale, "updates")} ({updates.available_count})
     </button>
     <button
       type="button"
       onclick={() => {
+        showSync = false;
         selectedGameId = null;
         navFilter = "installed";
       }}
-      class="font-black uppercase text-xs {navFilter === 'installed' && !selectedGameId ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
+      class="font-black uppercase text-xs border-r-2 border-[#111] {!showSync && navFilter === 'installed' && !selectedGameId ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
     >
       {t(locale, "installed")}
+    </button>
+    <button
+      type="button"
+      onclick={() => {
+        selectedGameId = null;
+        showSync = true;
+      }}
+      class="font-black uppercase text-xs {showSync ? 'bg-[#111] text-[var(--accent-yellow)]' : ''}"
+    >
+      {t(locale, "syncTab")}
     </button>
   </nav>
 
@@ -745,6 +850,9 @@
       {switch1Dirs}
       {separateSwitch2}
       {switch2Dirs}
+      {preferredProfile}
+      {detectedProfiles}
+      {syncPort}
       showWine={host.os === "linux"}
       isAndroid={host.is_android}
       onOpenPermissions={() => {

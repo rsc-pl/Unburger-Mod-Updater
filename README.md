@@ -77,6 +77,7 @@ Unburger Mod Updater keeps your English localization fix mods in one place so yo
 - **Verified downloads:** supports HTTP Range resume and checks SHA-256 checksums before unpacking (`zip`, `7z`, `tar.zst` with path traversal checks).
 - **Local install tracking:** stores installed versions and file lists in SQLite so updates clean up old files and interrupted installs can roll back from backup.
 - **Update alerts and self-updater:** checks for mod and launcher updates on startup, plus background checks on Android via WorkManager.
+- **LAN Save & Mod Sync (Switch / Switch 2):** transfers saves and mods directly over your local network between PC and Android with UDP discovery, 6-digit PIN pairing, fixed port `39445` (configurable in Settings), SHA-256 verification, overwrite warnings, live transfer progress, and timestamped backups with one-click restore.
 - **Interface:** English and Polish UI, dark and light themes, release notes with Markdown rendering, platform filters, and landscape-friendly dialogs for handheld screens.
 
 ## Android permissions

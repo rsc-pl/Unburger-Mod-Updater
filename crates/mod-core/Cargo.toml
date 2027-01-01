@@ -25,6 +25,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
+rand = "0.8"
 walkdir.workspace = true
 zip.workspace = true
 zstd.workspace = true

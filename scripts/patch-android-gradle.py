@@ -300,6 +300,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
@@ -317,17 +318,28 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class SafBridge(private val activity: MainActivity) {
-  private val ioExecutor = Executors.newSingleThreadExecutor()
+  private val ioExecutor = Executors.newFixedThreadPool(4)
+  private var multicastLock: WifiManager.MulticastLock? = null
 
   private data class DocEntry(
     val docId: String,
     val name: String,
-    val isDir: Boolean
+    val isDir: Boolean,
+    val size: Long = 0L,
+    val lastModified: Long = 0L
+  )
+
+  private data class WalkedDocFile(
+    val relPath: String,
+    val docId: String,
+    val size: Long,
+    val lastModified: Long
   )
 
   @JavascriptInterface
@@ -791,11 +803,17 @@ class SafBridge(private val activity: MainActivity) {
               existing.docId
             } else {
               val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentId)
+              val safePart = sanitizeSafSegment(part)
               val createdUri = DocumentsContract.createDocument(
                 activity.contentResolver,
                 parentUri,
                 DocumentsContract.Document.MIME_TYPE_DIR,
                 part
+              ) ?: DocumentsContract.createDocument(
+                activity.contentResolver,
+                parentUri,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                safePart
               ) ?: throw IllegalStateException("Failed to create directory '$part'")
               val newId = DocumentsContract.getDocumentId(createdUri)
               map[lower] = DocEntry(newId, part, true)
@@ -1013,6 +1031,462 @@ class SafBridge(private val activity: MainActivity) {
     }
   }
 
+  @JavascriptInterface
+  fun setLanDiscoveryLock(enabled: Boolean) {
+    try {
+      if (enabled) {
+        if (multicastLock == null) {
+          val wm = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+          multicastLock = wm?.createMulticastLock("unburger_lan_sync")?.apply {
+            setReferenceCounted(false)
+          }
+        }
+        if (multicastLock?.isHeld == false) {
+          multicastLock?.acquire()
+        }
+      } else {
+        if (multicastLock?.isHeld == true) {
+          multicastLock?.release()
+        }
+      }
+    } catch (_: Throwable) {
+      // Ignore on devices without Wi-Fi multicast lock support.
+    }
+  }
+
+  @JavascriptInterface
+  fun scanSwitchSyncTree(callbackId: String, treeUriStr: String, preferredProfile: String) {
+    ioExecutor.execute {
+      try {
+        val treeUri = Uri.parse(treeUriStr)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootChildren = listChildren(treeUri, rootDocId)
+        val childMap = rootChildren.associateBy { it.name.lowercase(Locale.US) }
+
+        val prefClean = preferredProfile.trim().takeIf { isProfileHex(it) }
+        val layout = when {
+          childMap.containsKey("atmosphere") -> "atmosphere_sd"
+          childMap.containsKey("mods") -> "ryujinx_family"
+          childMap.containsKey("load") || childMap.containsKey("nand") -> "yuzu_family"
+          else -> "direct_mod_root"
+        }
+
+        val profilesArr = JSONArray()
+        val savesArr = JSONArray()
+        val modsArr = JSONArray()
+        var defaultProfile = ""
+
+        // 1. Scan Yuzu / Eden / Citron / Sudachi saves under nand/user/save/0000000000000000/<profile>/<TitleID>
+        val nandDir = childMap["nand"]
+        if (nandDir != null && nandDir.isDir) {
+          val userDir = findChild(treeUri, nandDir.docId, "user")
+          val saveDir = userDir?.let { findChild(treeUri, it.docId, "save") }
+          val zerosDir = saveDir?.let { findChild(treeUri, it.docId, "0000000000000000") }
+          if (zerosDir != null && zerosDir.isDir) {
+            val profileDirs = listChildren(treeUri, zerosDir.docId)
+              .filter { it.isDir && isProfileHex(it.name) }
+              .map { p ->
+                val tids = listChildren(treeUri, p.docId).filter { it.isDir && isTitleId(it.name) }
+                Triple(p, tids.size, tids)
+              }
+              .sortedWith(compareByDescending<Triple<DocEntry, Int, List<DocEntry>>> { it.second }.thenBy { it.first.name })
+
+            if (profileDirs.isNotEmpty()) {
+              defaultProfile = profileDirs.first().first.name
+            }
+
+            for ((pEntry, count, _) in profileDirs) {
+              profilesArr.put(JSONObject().apply {
+                put("profile_id", pEntry.name)
+                put("save_count", count)
+                put("source_root", treeUriStr)
+              })
+            }
+
+            val selectedProfiles = if (prefClean != null) {
+              profileDirs.filter { it.first.name.equals(prefClean, ignoreCase = true) }
+            } else {
+              profileDirs
+            }
+
+            val seenTids = HashSet<String>()
+            val hashPrefs = activity.getSharedPreferences("unburger_sync_save_hashes", Context.MODE_PRIVATE)
+            val hashEditor = hashPrefs.edit()
+            var hashDirty = false
+            for ((pEntry, _, tidDirs) in selectedProfiles) {
+              for (tidDir in tidDirs) {
+                val tid = tidDir.name.uppercase(Locale.US)
+                if (seenTids.contains(tid)) continue
+                val walked = walkDocFiles(treeUri, tidDir.docId, "")
+                if (walked.isEmpty()) continue
+                seenTids.add(tid)
+                val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+                var totalBytes = 0L
+                var latestMs = tidDir.lastModified
+                for (f in sorted) {
+                  totalBytes += f.size
+                  if (f.lastModified > latestMs) latestMs = f.lastModified
+                }
+                val relPath = "nand/user/save/0000000000000000/${pEntry.name}/${tidDir.name}"
+                val cacheKey = "v2|$treeUriStr|$relPath|${sorted.size}|$totalBytes|$latestMs"
+                val cachedHash = hashPrefs.getString(cacheKey, null)
+                val sha256 = if (!cachedHash.isNullOrEmpty()) {
+                  cachedHash
+                } else {
+                  val computed = if (totalBytes <= 64L * 1024L * 1024L) {
+                    computeDocFilesContentSha256(treeUri, sorted)
+                  } else {
+                    computeDocFilesManifestSha256(sorted)
+                  }
+                  hashEditor.putString(cacheKey, computed)
+                  hashDirty = true
+                  computed
+                }
+                savesArr.put(JSONObject().apply {
+                  put("id", tid)
+                  put("title_id", tid)
+                  put("rel_path", relPath)
+                  put("profile_id", pEntry.name)
+                  put("size_bytes", totalBytes)
+                  put("file_count", sorted.size)
+                  put("last_modified_ms", latestMs)
+                  put("sha256", sha256)
+                  put("source_root", treeUriStr)
+                })
+              }
+            }
+            if (hashDirty) {
+              hashEditor.apply()
+            }
+          }
+        }
+
+        // 2. Scan all mods (metadata-only manifest digest for fast scans)
+        val modBaseInfo: Pair<DocEntry?, Pair<String, Boolean>> = when (layout) {
+          "yuzu_family" -> Pair(childMap["load"], Pair("load", true))
+          "ryujinx_family" -> {
+            val contents = childMap["mods"]?.let { findChild(treeUri, it.docId, "contents") }
+            Pair(contents, Pair("mods/contents", true))
+          }
+          "atmosphere_sd" -> {
+            val contents = childMap["atmosphere"]?.let { findChild(treeUri, it.docId, "contents") }
+            Pair(contents, Pair("atmosphere/contents", false))
+          }
+          else -> Pair(DocEntry(rootDocId, "", true), Pair("", true))
+        }
+
+        val modBaseEntry = modBaseInfo.first
+        val modBasePrefix = modBaseInfo.second.first
+        val nestedModFolders = modBaseInfo.second.second
+        if (modBaseEntry != null && modBaseEntry.isDir) {
+          for (tidDir in listChildren(treeUri, modBaseEntry.docId)) {
+            if (!tidDir.isDir || !isTitleId(tidDir.name)) continue
+            val tid = tidDir.name.uppercase(Locale.US)
+            if (nestedModFolders) {
+              for (modDir in listChildren(treeUri, tidDir.docId)) {
+                if (!modDir.isDir || modDir.name.startsWith(".")) continue
+                val walked = walkDocFiles(treeUri, modDir.docId, "")
+                if (walked.isEmpty()) continue
+                val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+                var totalBytes = 0L
+                var latestMs = modDir.lastModified
+                for (f in sorted) {
+                  totalBytes += f.size
+                  if (f.lastModified > latestMs) latestMs = f.lastModified
+                }
+                val sha256 = computeDocFilesManifestSha256(sorted)
+                val relPath = if (modBasePrefix.isEmpty()) {
+                  "${tidDir.name}/${modDir.name}"
+                } else {
+                  "$modBasePrefix/${tidDir.name}/${modDir.name}"
+                }
+                modsArr.put(JSONObject().apply {
+                  put("id", "$tid/${modDir.name}")
+                  put("title_id", tid)
+                  put("mod_name", modDir.name)
+                  put("rel_path", relPath)
+                  put("size_bytes", totalBytes)
+                  put("file_count", sorted.size)
+                  put("last_modified_ms", latestMs)
+                  put("sha256", sha256)
+                  put("source_root", treeUriStr)
+                })
+              }
+            } else {
+              val walked = walkDocFiles(treeUri, tidDir.docId, "")
+              if (walked.isEmpty()) continue
+              val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+              var totalBytes = 0L
+              var latestMs = tidDir.lastModified
+              for (f in sorted) {
+                totalBytes += f.size
+                if (f.lastModified > latestMs) latestMs = f.lastModified
+              }
+              val sha256 = computeDocFilesManifestSha256(sorted)
+              val relPath = if (modBasePrefix.isEmpty()) tidDir.name else "$modBasePrefix/${tidDir.name}"
+              modsArr.put(JSONObject().apply {
+                put("id", "$tid/LayeredFS")
+                put("title_id", tid)
+                put("mod_name", "LayeredFS")
+                put("rel_path", relPath)
+                put("size_bytes", totalBytes)
+                put("file_count", sorted.size)
+                put("last_modified_ms", latestMs)
+                put("sha256", sha256)
+                put("source_root", treeUriStr)
+              })
+            }
+          }
+        }
+
+        val res = JSONObject().apply {
+          put("ok", true)
+          put("layout", layout)
+          put("default_profile", defaultProfile)
+          put("profiles", profilesArr)
+          put("saves", savesArr)
+          put("mods", modsArr)
+        }
+        activity.deliverJsCallback(callbackId, res.toString())
+      } catch (e: Exception) {
+        deliverError(callbackId, e)
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun exportTreeSubdirToCache(
+    callbackId: String,
+    treeUriStr: String,
+    relSubPath: String,
+    destAbsDir: String
+  ) {
+    ioExecutor.execute {
+      try {
+        val treeUri = Uri.parse(treeUriStr)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val entry = resolvePath(treeUri, rootDocId, relSubPath)
+        if (entry == null || !entry.isDir) {
+          val res = JSONObject().apply {
+            put("ok", true)
+            put("exists", false)
+            put("files_copied", 0)
+          }
+          activity.deliverJsCallback(callbackId, res.toString())
+          return@execute
+        }
+
+        val destRoot = File(destAbsDir)
+        if (destRoot.exists()) destRoot.deleteRecursively()
+        destRoot.mkdirs()
+
+        val files = walkDocFiles(treeUri, entry.docId, "")
+        val totalFiles = files.size
+        val buf = ByteArray(262144)
+        var copied = 0
+        var lastNotifyMs = 0L
+        for (f in files) {
+          val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, f.docId)
+          val outFile = File(destRoot, f.relPath)
+          outFile.parentFile?.mkdirs()
+          activity.contentResolver.openInputStream(docUri)?.use { input ->
+            FileOutputStream(outFile).use { output ->
+              while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+              }
+            }
+          } ?: throw IllegalStateException("Cannot read SAF file '${f.relPath}'")
+          copied += 1
+          val now = System.currentTimeMillis()
+          if (copied == 1 || copied == totalFiles || now - lastNotifyMs >= 90L) {
+            lastNotifyMs = now
+            activity.deliverJsProgress(callbackId, copied, totalFiles, f.relPath)
+          }
+        }
+
+        val res = JSONObject().apply {
+          put("ok", true)
+          put("exists", true)
+          put("files_copied", copied)
+        }
+        activity.deliverJsCallback(callbackId, res.toString())
+      } catch (e: Exception) {
+        deliverError(callbackId, e)
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun replaceTreeSubdirFromStaging(
+    callbackId: String,
+    treeUriStr: String,
+    relSubPath: String,
+    stagingAbsDir: String
+  ) {
+    ioExecutor.execute {
+      try {
+        val treeUri = Uri.parse(treeUriStr)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenCache = HashMap<String, MutableMap<String, DocEntry>>()
+        val dirCache = HashMap<String, String>()
+
+        fun cachedChildren(dirId: String): MutableMap<String, DocEntry> {
+          return childrenCache.getOrPut(dirId) {
+            val map = HashMap<String, DocEntry>()
+            for (entry in listChildren(treeUri, dirId)) {
+              map[entry.name.lowercase(Locale.US)] = entry
+            }
+            map
+          }
+        }
+
+        fun ensureDirCached(startDocId: String, relPath: String): String {
+          val norm = relPath.trim('/')
+          if (norm.isEmpty()) return startDocId
+          val cacheKey = "$startDocId/$norm"
+          dirCache[cacheKey]?.let { return it }
+          var currentId = startDocId
+          val acc = StringBuilder(startDocId)
+          for (part in norm.split('/').filter { it.isNotEmpty() }) {
+            acc.append('/').append(part)
+            val key = acc.toString()
+            val hit = dirCache[key]
+            if (hit != null) {
+              currentId = hit
+              continue
+            }
+            val map = cachedChildren(currentId)
+            val lower = part.lowercase(Locale.US)
+            val existing = map[lower]
+            currentId = if (existing != null && existing.isDir) {
+              existing.docId
+            } else {
+              val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentId)
+              val safePart = sanitizeSafSegment(part)
+              val createdUri = DocumentsContract.createDocument(
+                activity.contentResolver,
+                parentUri,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                part
+              ) ?: DocumentsContract.createDocument(
+                activity.contentResolver,
+                parentUri,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                safePart
+              ) ?: throw IllegalStateException("Failed to create directory '$part'")
+              val newId = DocumentsContract.getDocumentId(createdUri)
+              map[lower] = DocEntry(newId, part, true)
+              childrenCache[newId] = HashMap()
+              newId
+            }
+            dirCache[key] = currentId
+          }
+          return currentId
+        }
+
+        val targetBaseId = ensureDirCached(rootDocId, relSubPath)
+        val existingBefore = walkDocFiles(treeUri, targetBaseId, "")
+
+        val stagingDir = File(stagingAbsDir)
+        if (!stagingDir.isDirectory) {
+          throw IllegalStateException("Staging directory not found: $stagingAbsDir")
+        }
+        val allFiles = stagingDir.walkTopDown().filter { it.isFile }.toList()
+        val totalFiles = allFiles.size
+        val writtenLower = HashSet<String>(totalFiles)
+        val buf = ByteArray(262144)
+
+        var lastNotifyMs = 0L
+        allFiles.forEachIndexed { idx, file ->
+          val rel = file.relativeTo(stagingDir).path.replace('\\\\', '/')
+          val parts = rel.split('/').filter { it.isNotEmpty() }
+          if (parts.isEmpty()) return@forEachIndexed
+          val parentSub = parts.dropLast(1).joinToString("/")
+          val fileName = parts.last()
+          val parentDirId = ensureDirCached(targetBaseId, parentSub)
+
+          val map = cachedChildren(parentDirId)
+          val lowerName = fileName.lowercase(Locale.US)
+          val existing = map[lowerName]
+          val outStream = if (existing != null && !existing.isDir) {
+            val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+            val truncated = try {
+              activity.contentResolver.openOutputStream(existingUri, "wt")
+            } catch (_: Exception) {
+              null
+            }
+            if (truncated != null) {
+              truncated
+            } else {
+              // Provider rejected "wt" truncate mode; delete and recreate cleanly so no stale tail bytes remain.
+              try {
+                DocumentsContract.deleteDocument(activity.contentResolver, existingUri)
+              } catch (_: Exception) {
+                // Ignore if provider prevents delete; fallback write below will still attempt overwrite.
+              }
+              val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDirId)
+              val createdUri = createSafFileExact(parentUri, fileName)
+              if (createdUri != null) {
+                val newId = DocumentsContract.getDocumentId(createdUri)
+                map[lowerName] = DocEntry(newId, fileName, false)
+                openSafOutputStreamSafe(createdUri)
+              } else {
+                openSafOutputStreamSafe(existingUri)
+              }
+            }
+          } else {
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDirId)
+            val createdUri = createSafFileExact(parentUri, fileName)
+              ?: throw IllegalStateException("Failed to create file '$fileName'")
+            val newId = DocumentsContract.getDocumentId(createdUri)
+            map[lowerName] = DocEntry(newId, fileName, false)
+            openSafOutputStreamSafe(createdUri)
+          } ?: throw IllegalStateException("Cannot open output stream for '$fileName'")
+
+          outStream.use { output ->
+            FileInputStream(file).use { input ->
+              while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+              }
+            }
+          }
+
+          writtenLower.add(rel.lowercase(Locale.US))
+          val now = System.currentTimeMillis()
+          val done = idx + 1
+          if (done == 1 || done == totalFiles || now - lastNotifyMs >= 90L) {
+            lastNotifyMs = now
+            activity.deliverJsProgress(callbackId, done, totalFiles, rel)
+          }
+        }
+
+        // Prune stale files inside the replaced save/mod folder.
+        for (old in existingBefore) {
+          if (!writtenLower.contains(old.relPath.lowercase(Locale.US))) {
+            try {
+              val oldUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, old.docId)
+              DocumentsContract.deleteDocument(activity.contentResolver, oldUri)
+            } catch (_: Exception) {
+              // Ignore if already deleted.
+            }
+          }
+        }
+
+        val res = JSONObject().apply {
+          put("ok", true)
+          put("files_written", allFiles.size)
+        }
+        activity.deliverJsCallback(callbackId, res.toString())
+      } catch (e: Exception) {
+        deliverError(callbackId, e)
+      }
+    }
+  }
+
   internal fun describeTreeUri(uri: Uri): String {
     return try {
       val docId = DocumentsContract.getTreeDocumentId(uri)
@@ -1029,7 +1503,9 @@ class SafBridge(private val activity: MainActivity) {
     val projection = arrayOf(
       DocumentsContract.Document.COLUMN_DOCUMENT_ID,
       DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-      DocumentsContract.Document.COLUMN_MIME_TYPE
+      DocumentsContract.Document.COLUMN_MIME_TYPE,
+      DocumentsContract.Document.COLUMN_SIZE,
+      DocumentsContract.Document.COLUMN_LAST_MODIFIED
     )
     val out = mutableListOf<DocEntry>()
     activity.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
@@ -1037,10 +1513,113 @@ class SafBridge(private val activity: MainActivity) {
         val id = c.getString(0) ?: continue
         val name = c.getString(1) ?: continue
         val mime = c.getString(2) ?: ""
-        out.add(DocEntry(id, name, mime == DocumentsContract.Document.MIME_TYPE_DIR))
+        val size = if (c.isNull(3)) 0L else c.getLong(3)
+        val mtime = if (c.isNull(4)) 0L else c.getLong(4)
+        out.add(DocEntry(id, name, mime == DocumentsContract.Document.MIME_TYPE_DIR, size, mtime))
       }
     }
     return out
+  }
+
+  private fun createSafFileExact(parentUri: Uri, fileName: String): Uri? {
+    // Extensionless Switch save files (e.g. 'progress', 'system') get a '.bin' suffix under
+    // ExternalStorageProvider if created with 'application/octet-stream'. Try an unmapped MIME type first.
+    val mimeCandidates = if (!fileName.contains('.')) {
+      listOf("application/x-unburger-raw", "application/octet-stream")
+    } else {
+      listOf("application/octet-stream")
+    }
+    for (mime in mimeCandidates) {
+      val created = try {
+        DocumentsContract.createDocument(activity.contentResolver, parentUri, mime, fileName)
+      } catch (_: Exception) {
+        null
+      }
+      if (created != null) return created
+    }
+    return null
+  }
+
+  private fun openSafOutputStreamSafe(uri: Uri): java.io.OutputStream? {
+    for (mode in listOf("wt", "w", "rw")) {
+      val stream = try {
+        activity.contentResolver.openOutputStream(uri, mode)
+      } catch (_: Exception) {
+        null
+      }
+      if (stream != null) return stream
+    }
+    return null
+  }
+
+  private fun sanitizeSafSegment(name: String): String {
+    val sb = StringBuilder(name.length)
+    for (ch in name) {
+      if (ch == ':' || ch == '*' || ch == '?' || ch == '<' || ch == '>' || ch == '|' || ch.code == 34 || ch.code == 92) {
+        sb.append('_')
+      } else {
+        sb.append(ch)
+      }
+    }
+    return sb.toString()
+  }
+
+  private fun isIgnoredJunkFile(name: String): Boolean {
+    val lower = name.lowercase(Locale.US)
+    return lower == ".ds_store" || lower == "thumbs.db" || lower == "desktop.ini" || lower == ".nomedia"
+  }
+
+  private fun walkDocFiles(treeUri: Uri, dirDocId: String, prefix: String): List<WalkedDocFile> {
+    val out = mutableListOf<WalkedDocFile>()
+    for (entry in listChildren(treeUri, dirDocId)) {
+      val rel = if (prefix.isEmpty()) entry.name else "$prefix/${entry.name}"
+      if (entry.isDir) {
+        out.addAll(walkDocFiles(treeUri, entry.docId, rel))
+      } else if (!isIgnoredJunkFile(entry.name)) {
+        out.add(WalkedDocFile(rel, entry.docId, entry.size, entry.lastModified))
+      }
+    }
+    return out
+  }
+
+  private fun computeDocFilesContentSha256(treeUri: Uri, files: List<WalkedDocFile>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buf = ByteArray(262144)
+    val zero = byteArrayOf(0)
+    val nl = byteArrayOf(10)
+    for (f in files) {
+      digest.update(f.relPath.lowercase(Locale.US).toByteArray(Charsets.UTF_8))
+      digest.update(zero)
+      val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, f.docId)
+      activity.contentResolver.openInputStream(docUri)?.use { input ->
+        while (true) {
+          val n = input.read(buf)
+          if (n <= 0) break
+          digest.update(buf, 0, n)
+        }
+      }
+      digest.update(nl)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+  }
+
+  private fun computeDocFilesManifestSha256(files: List<WalkedDocFile>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val zero = byteArrayOf(0)
+    val nl = byteArrayOf(10)
+    digest.update("manifest:v1".toByteArray(Charsets.UTF_8))
+    digest.update(nl)
+    for (f in files) {
+      digest.update(f.relPath.lowercase(Locale.US).toByteArray(Charsets.UTF_8))
+      digest.update(zero)
+      digest.update(f.size.toString().toByteArray(Charsets.UTF_8))
+      digest.update(nl)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+  }
+
+  private fun isProfileHex(name: String): Boolean {
+    return name.length == 32 && name.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
   }
 
   private fun findChild(treeUri: Uri, parentDocId: String, name: String): DocEntry? {
@@ -1416,6 +1995,9 @@ def patch_manifest() -> int:
     text = MANIFEST_FILE.read_text(encoding="utf-8")
     changed = False
     needed = [
+        '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+        '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+        '    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
         '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
         '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />',
         '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',

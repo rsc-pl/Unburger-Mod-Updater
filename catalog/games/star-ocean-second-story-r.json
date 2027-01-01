@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "id": "star-ocean-second-story-r-unburger",
+  "title": "Star Ocean: The Second Story R",
+  "tags": ["pc", "switch", "jrpg", "star-ocean"],
+  "summary": {
+    "pl": "Przywrócenie oryginalnych imion, honoryfików, ocenzurowanych przedmiotów i poprawki angielskiego tłumaczenia (PC oraz Nintendo Switch v1.1.0+).",
+    "en": "Name and honorifics restoration, uncensored items, and English translation fixes for PC and Nintendo Switch (v1.1.0+)."
+  },
+  "description": {
+    "pl": "PC: prosty drop-in podmieniający 4 pliki tekstowe w SO2R_Data/StreamingAssets/ (wymaga wersji v1.1.0+; przed instalacją tworzona jest kopia zapasowa). Switch: wymaga aktualizacji v1.1.0+, instaluje pliki LayeredFS romfs/.",
+    "en": "PC: drop-in install replacing the 4 text bundles in SO2R_Data/StreamingAssets/ (requires v1.1.0+; existing files are backed up before replacement). Switch: requires update v1.1.0+ and installs LayeredFS romfs/ files."
+  },
+  "source": {
+    "provider": "github_releases",
+    "repo": "rsc-pl/Star-Ocean-Second-Story-R-Unburger",
+    "checksum_strategy": {
+      "type": "auto",
+      "asset_pattern": "SHA256SUMS*"
+    }
+  },
+  "targets": [
+    {
+      "id": "pc-dropin",
+      "target_kind": "pc_dir",
+      "platform_badge": "pc",
+      "fallback_older_releases": true,
+      "label": {
+        "pl": "PC (Drop-in, Windows / Linux / Android)",
+        "en": "PC (Drop-in, Windows / Linux / Android)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "StarOcean-Second-Story-R-Unburger-PC-*.zip"
+      },
+      "pc_meta": {
+        "steam_app_ids": [2238900],
+        "marker_files": [
+          "SO2R_Data/StreamingAssets",
+          "SO2R_Data/StreamingAssets/4c6df929c02fe17e089b33949afb50c2"
+        ]
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": true
+      },
+      "pipeline": [
+        {
+          "step": "preflight_check",
+          "require_files": [
+            "SO2R_Data/StreamingAssets",
+            "SO2R_Data/StreamingAssets/4c6df929c02fe17e089b33949afb50c2"
+          ]
+        },
+        {
+          "step": "extract_to_staging"
+        },
+        {
+          "step": "copy_tree",
+          "exclude_globs": ["README*.txt", "SHA256SUMS*"]
+        }
+      ]
+    },
+    {
+      "id": "switch-layeredfs",
+      "target_kind": "switch_layeredfs",
+      "platform_badge": "switch",
+      "fallback_older_releases": true,
+      "label": {
+        "pl": "Nintendo Switch (v1.1.0+)",
+        "en": "Nintendo Switch (v1.1.0+)"
+      },
+      "supported_hosts": ["windows", "linux", "android"],
+      "asset_selector": {
+        "any": "StarOcean-Second-Story-R-Unburger-SW-*.zip"
+      },
+      "switch_meta": {
+        "mod_folder_name": "StarOcean-Second-Story-R-Unburger",
+        "title_ids": [
+          { "id": "010065301A2E0000", "region": "US/EU/JP", "default": true }
+        ],
+        "supported_game_versions": ["1.1.0"]
+      },
+      "android_notes": {
+        "mode": "native",
+        "droiddeck_hint": false
+      },
+      "pipeline": [
+        { "step": "extract_to_staging" },
+        { "step": "switch_layeredfs_install" }
+      ]
+    }
+  ]
+}

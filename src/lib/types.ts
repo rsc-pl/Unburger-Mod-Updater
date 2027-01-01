@@ -235,3 +235,173 @@ export interface SavedLocation {
   path_or_uri: string;
   last_used_at: string;
 }
+
+export type SyncKind = "save" | "mod";
+
+export type SyncCompareStatus =
+  | "in_sync"
+  | "local_newer"
+  | "remote_newer"
+  | "differs"
+  | "only_local"
+  | "only_remote";
+
+export interface SyncItem {
+  id: string;
+  title_id: string;
+  game_name: string;
+  mod_name?: string | null;
+  kind: SyncKind;
+  last_modified: string;
+  last_modified_ms: number;
+  size_bytes: number;
+  file_count: number;
+  sha256: string;
+  source_root: string;
+  rel_path: string;
+  local_path?: string | null;
+  profile_id?: string | null;
+}
+
+export interface SwitchProfileInfo {
+  profile_id: string;
+  save_count: number;
+  source_root: string;
+}
+
+export interface SyncInventory {
+  device_id: string;
+  device_name: string;
+  os: string;
+  saves: SyncItem[];
+  mods: SyncItem[];
+}
+
+export interface SyncItemComparison {
+  id: string;
+  title_id: string;
+  game_name: string;
+  mod_name?: string | null;
+  kind: SyncKind;
+  status: SyncCompareStatus;
+  local?: SyncItem | null;
+  remote?: SyncItem | null;
+}
+
+export interface DeviceIdentity {
+  device_id: string;
+  name: string;
+  os: string;
+}
+
+export interface DiscoveredPeer {
+  device_id: string;
+  name: string;
+  os: string;
+  host: string;
+  port: number;
+  last_seen_ms: number;
+  paired: boolean;
+}
+
+export interface PairedPeer {
+  device_id: string;
+  name: string;
+  os: string;
+  host: string;
+  port: number;
+  token: string;
+  paired_at: string;
+}
+
+export interface SyncConflictInfo {
+  kind: SyncKind;
+  id: string;
+  local_last_modified: string;
+  local_last_modified_ms: number;
+  incoming_last_modified: string;
+  incoming_last_modified_ms: number;
+  message: string;
+}
+
+export interface SyncTransferResult {
+  ok: boolean;
+  conflict?: SyncConflictInfo | null;
+  backup_path?: string | null;
+  target_path?: string | null;
+  staged_dir?: string | null;
+  target_source_root?: string | null;
+  rel_target_subpath?: string | null;
+  files_written: number;
+  sha256: string;
+  message: string;
+}
+
+export interface SyncBackupRecord {
+  id: string;
+  kind: SyncKind;
+  item_id: string;
+  game_name: string;
+  created_at: string;
+  size_bytes: number;
+  zip_path: string;
+  target_dir?: string | null;
+  source_root?: string | null;
+  rel_path?: string | null;
+}
+
+export interface SyncStatusPayload {
+  running: boolean;
+  port: number;
+  pin: string;
+  local_ips: string[];
+  identity: DeviceIdentity;
+  paired_peers: PairedPeer[];
+  discovered_peers: DiscoveredPeer[];
+  custom_save_dir: string;
+  custom_mod_dir: string;
+  preferred_profile: string;
+  configured_roots: string[];
+  detected_profiles: SwitchProfileInfo[];
+}
+
+export interface SyncLocalInventoryPayload {
+  saves: SyncItem[];
+  mods: SyncItem[];
+  configured_roots: string[];
+  detected_profiles: SwitchProfileInfo[];
+}
+
+export interface SyncComparePayload {
+  peer: PairedPeer;
+  saves: SyncItemComparison[];
+  mods: SyncItemComparison[];
+}
+
+export interface SyncSafBridgeRequestEvent {
+  req_id: string;
+  op: "export" | "replace";
+  tree_uri: string;
+  rel_path: string;
+  local_dir: string;
+}
+
+export interface SyncTransferProgressEvent {
+  kind: SyncKind;
+  item_id: string;
+  game_name: string;
+  direction: "push" | "pull";
+  phase:
+    | "exporting_saf"
+    | "packing"
+    | "uploading"
+    | "applying_remote"
+    | "downloading"
+    | "unpacking"
+    | "writing_saf";
+  bytes_done: number;
+  bytes_total: number;
+  files_done: number;
+  files_total: number;
+  percent: number;
+}

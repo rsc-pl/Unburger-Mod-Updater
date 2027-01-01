@@ -1,3 +1,5 @@
+mod sync_bridge;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -836,15 +838,30 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_setting(app: AppHandle, key: String, value: String) -> Result<(), String> {
+fn set_setting(
+    app: AppHandle,
+    rt: tauri::State<'_, sync_bridge::SyncRuntime>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
     let (db_path, _, _) = app_paths(&app)?;
     let store = StateStore::open(&db_path).map_err(|e| e.to_string())?;
-    store.set_setting(&key, &value).map_err(|e| e.to_string())
+    store
+        .set_setting(&key, &value)
+        .map_err(|e| e.to_string())?;
+    if key.starts_with("switch")
+        || key.starts_with("default_switch")
+        || key.starts_with("sync_")
+    {
+        rt.invalidate_desktop_cache();
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(sync_bridge::SyncRuntime::new())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
@@ -874,7 +891,29 @@ pub fn run() {
             open_external_url,
             list_saved_locations,
             get_settings_map,
-            set_setting
+            set_setting,
+            sync_bridge::sync_get_status,
+            sync_bridge::sync_start_server,
+            sync_bridge::sync_stop_server,
+            sync_bridge::sync_reroll_device_name,
+            sync_bridge::sync_set_device_name,
+            sync_bridge::sync_set_custom_dir,
+            sync_bridge::sync_set_preferred_profile,
+            sync_bridge::sync_set_port,
+            sync_bridge::sync_pair_peer,
+            sync_bridge::sync_unpair_peer,
+            sync_bridge::sync_list_local_inventory,
+            sync_bridge::sync_set_android_saf_inventory,
+            sync_bridge::sync_record_saf_applied_item,
+            sync_bridge::sync_complete_saf_bridge_request,
+            sync_bridge::sync_fetch_peer_comparison,
+            sync_bridge::sync_get_temp_dir,
+            sync_bridge::sync_create_backup_from_dir,
+            sync_bridge::sync_push_item,
+            sync_bridge::sync_pull_item,
+            sync_bridge::sync_list_backups,
+            sync_bridge::sync_restore_backup,
+            sync_bridge::sync_delete_backup
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

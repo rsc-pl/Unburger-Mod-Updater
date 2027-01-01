@@ -67,4 +67,7 @@ pub enum CoreError {
 
     #[error("not found: {0}")]
     NotFound(String),
+
+    #[error("LAN sync error: {0}")]
+    Sync(String),
 }

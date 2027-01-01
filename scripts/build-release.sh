@@ -19,20 +19,27 @@ export CARGO_PROFILE_RELEASE_DEBUG="false"
 OUT_DIR="$REPO_ROOT/builds"
 mkdir -p "$OUT_DIR"
 
+install_artifact() {
+  local src="$1"
+  local dst="$2"
+  cp "$src" "${dst}.tmp"
+  mv -f "${dst}.tmp" "$dst"
+}
+
 MODE="${1:-desktop}"
 
 case "$MODE" in
   cli)
     cargo build --release -p mod-cli
     ./scripts/check-binary-leaks.sh target/release/mod-cli
-    cp target/release/mod-cli "$OUT_DIR/mod-cli-linux-x64"
+    install_artifact target/release/mod-cli "$OUT_DIR/mod-cli-linux-x64"
     echo "Output ready: $OUT_DIR/mod-cli-linux-x64"
     ;;
   desktop-bin)
     npm run build
     cargo build --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
     ./scripts/check-binary-leaks.sh target/release/unburger-mod-updater dist/index.html dist/assets/*
-    cp target/release/unburger-mod-updater "$OUT_DIR/unburger-mod-updater-linux-x64"
+    install_artifact target/release/unburger-mod-updater "$OUT_DIR/unburger-mod-updater-linux-x64"
     echo "Output ready: $OUT_DIR/unburger-mod-updater-linux-x64"
     ;;
   desktop)
@@ -40,7 +47,7 @@ case "$MODE" in
     npx tauri build
     if [[ -f target/release/unburger-mod-updater ]]; then
       ./scripts/check-binary-leaks.sh target/release/unburger-mod-updater dist/index.html dist/assets/*
-      cp target/release/unburger-mod-updater "$OUT_DIR/unburger-mod-updater-linux-x64"
+      install_artifact target/release/unburger-mod-updater "$OUT_DIR/unburger-mod-updater-linux-x64"
       echo "Output ready: $OUT_DIR/unburger-mod-updater-linux-x64"
     fi
     ;;
@@ -69,7 +76,7 @@ case "$MODE" in
       exit 1
     fi
     ./scripts/check-binary-leaks.sh "$APK_PATH"
-    cp "$APK_PATH" "$OUT_DIR/unburger-mod-updater-android-arm64.apk"
+    install_artifact "$APK_PATH" "$OUT_DIR/unburger-mod-updater-android-arm64.apk"
     echo "Output ready: $OUT_DIR/unburger-mod-updater-android-arm64.apk"
     ;;
   *)

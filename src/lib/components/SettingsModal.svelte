@@ -5,6 +5,7 @@
   import { isAndroidSafAvailable, safPickDirectory } from "../androidSaf";
   import { DEFAULT_CATALOG_URL } from "../config";
   import { t, type Locale } from "../i18n";
+  import type { SwitchProfileInfo } from "../types";
 
   let {
     locale,
@@ -15,6 +16,9 @@
     switch1Dirs,
     separateSwitch2,
     switch2Dirs,
+    preferredProfile = "",
+    detectedProfiles = [],
+    syncPort = 39445,
     showWine,
     isAndroid = false,
     onOpenPermissions,
@@ -29,6 +33,9 @@
     switch1Dirs: string[];
     separateSwitch2: boolean;
     switch2Dirs: string[];
+    preferredProfile?: string;
+    detectedProfiles?: SwitchProfileInfo[];
+    syncPort?: number;
     showWine: boolean;
     isAndroid?: boolean;
     onOpenPermissions?: () => void;
@@ -41,6 +48,8 @@
       switch1Dirs: string[];
       separateSwitch2: boolean;
       switch2Dirs: string[];
+      preferredProfile: string;
+      syncPort: number;
     }) => Promise<void>;
     onClose: () => void;
   } = $props();
@@ -55,6 +64,8 @@
   let draftSepSw2 = $state(false);
   let draftSw2Dirs = $state<string[]>([]);
   let draftNewSw2 = $state("");
+  let draftProfile = $state("");
+  let draftSyncPort = $state("39445");
 
   $effect(() => {
     draftLocale = locale;
@@ -65,6 +76,8 @@
     draftSw1Dirs = [...switch1Dirs];
     draftSepSw2 = separateSwitch2;
     draftSw2Dirs = [...switch2Dirs];
+    draftProfile = preferredProfile;
+    draftSyncPort = String(syncPort || 39445);
   });
 
   function appendUnique(list: string[], value: string): string[] {
@@ -120,6 +133,11 @@
   async function submit() {
     const finalSw1 = appendUnique(draftSw1Dirs, draftNewSw1);
     const finalSw2 = appendUnique(draftSw2Dirs, draftNewSw2);
+    const parsedPort = Number.parseInt(String(draftSyncPort).trim(), 10);
+    const validPort =
+      Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535
+        ? parsedPort
+        : 39445;
     await onSave({
       locale: draftLocale,
       theme: draftTheme,
@@ -129,6 +147,8 @@
       switch1Dirs: finalSw1,
       separateSwitch2: draftSepSw2,
       switch2Dirs: finalSw2,
+      preferredProfile: draftProfile.trim(),
+      syncPort: validPort,
     });
     onClose();
   }
@@ -340,6 +360,26 @@
             </div>
           </div>
         {/if}
+
+        {#if detectedProfiles.length > 1 || draftProfile}
+          <div class="flex flex-col gap-1 pt-1 border-t border-[var(--frame)]/40">
+            <label for="settings-sync-profile" class="text-xs font-bold uppercase text-[var(--muted)]">
+              {t(locale, "syncProfileLabel")}
+            </label>
+            <select
+              id="settings-sync-profile"
+              bind:value={draftProfile}
+              class="bg-[var(--bg)] border-2 border-[var(--frame)] px-2.5 py-2 text-xs font-mono text-[var(--ink)]"
+            >
+              <option value="">{t(locale, "syncProfileAuto")}</option>
+              {#each detectedProfiles as prof (prof.profile_id)}
+                <option value={prof.profile_id}>
+                  {prof.profile_id.slice(0, 12)}... ({prof.save_count} {t(locale, "syncProfileSavesCount")})
+                </option>
+              {/each}
+            </select>
+          </div>
+        {/if}
       </div>
 
       <label class="flex items-center gap-2.5 text-xs font-bold cursor-pointer">
@@ -398,6 +438,31 @@
               </button>
             </div>
           {/if}
+
+          <div class="pt-2 mt-1 border-t border-[var(--frame)]/40 flex flex-col gap-1.5">
+            <label for="settings-sync-port" class="text-xs font-bold uppercase text-[var(--muted)]">
+              {t(locale, "syncPortLabel")}
+            </label>
+            <div class="flex items-center gap-2">
+              <input
+                id="settings-sync-port"
+                type="number"
+                min="1024"
+                max="65535"
+                bind:value={draftSyncPort}
+                placeholder="39445"
+                class="w-36 bg-[var(--bg)] border-2 border-[var(--frame)] px-2.5 py-1.5 text-xs font-mono text-[var(--ink)]"
+              />
+              <button
+                type="button"
+                onclick={() => (draftSyncPort = "39445")}
+                class="neo-btn px-2.5 py-1 text-[11px] bg-[var(--surface)] text-[var(--ink)]"
+              >
+                {t(locale, "resetDefault")}
+              </button>
+            </div>
+            <p class="text-[11px] text-[var(--muted)]">{t(locale, "syncPortHint")}</p>
+          </div>
         </div>
       </details>
     </div>

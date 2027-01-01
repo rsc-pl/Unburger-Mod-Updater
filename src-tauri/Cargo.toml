@@ -12,6 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+chrono.workspace = true
 mod-core = { path = "../crates/mod-core" }
 serde.workspace = true
 serde_json.workspace = true
