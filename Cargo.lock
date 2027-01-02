@@ -2372,7 +2372,7 @@ dependencies = [
 
 [[package]]
 name = "mod-cli"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "mod-core",
  "serde_json",
@@ -2381,7 +2381,7 @@ dependencies = [
 
 [[package]]
 name = "mod-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bzip2 0.5.2",
  "chrono",
@@ -4579,7 +4579,7 @@ dependencies = [
 
 [[package]]
 name = "unburger-mod-updater"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "mod-core",

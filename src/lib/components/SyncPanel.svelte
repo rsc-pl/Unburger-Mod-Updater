@@ -15,12 +15,14 @@
     safPullDocumentToCache,
     safPushFileFromCache,
     safReplaceTreeSubdirFromStaging,
+    safScanEmulatorSyncTree,
     safScanSwitchSyncTree,
     safSetKeepScreenOn,
     safSetLanDiscoveryLock,
     type SafSyncScannedItem,
   } from "../androidSaf";
   import { t, type Locale } from "../i18n";
+  import EmulatorBundlePanel from "./EmulatorBundlePanel.svelte";
   import type {
     DiscoveredPeer,
     HostInfo,
@@ -34,6 +36,7 @@
     SyncKind,
     SyncLocalInventoryPayload,
     SyncModActionResult,
+    SyncPlatform,
     SyncPruneResult,
     SyncStatusPayload,
     SyncTransferProgressEvent,
@@ -47,6 +50,7 @@
     switch2Dirs,
     preferredProfile,
     syncPort = 39445,
+    settingsVersion = 0,
     onOpenSettings,
     onBackToMods,
     onProfilesUpdated,
@@ -57,12 +61,13 @@
     switch2Dirs: string[];
     preferredProfile: string;
     syncPort?: number;
+    settingsVersion?: number;
     onOpenSettings: () => void;
     onBackToMods: () => void;
     onProfilesUpdated?: (profiles: SwitchProfileInfo[]) => void;
   } = $props();
 
-  type SubTab = "saves" | "mods" | "backups";
+  type SubTab = "saves" | "mods" | "config" | "backups";
   type StatusFilter = "all" | "diff" | "only_local" | "only_remote";
 
   interface PendingTransfer {
@@ -112,6 +117,7 @@
   const hasConfiguredEmulator = $derived(
     configuredRoots.length > 0 ||
       (status?.configured_roots?.length ?? 0) > 0 ||
+      (status?.emulator_roots?.length ?? 0) > 0 ||
       switch1Dirs.length > 0 ||
       switch2Dirs.length > 0 ||
       Boolean(status?.custom_save_dir) ||
@@ -120,9 +126,64 @@
       localMods.length > 0
   );
 
+  let activePlatform = $state<SyncPlatform>("switch");
   let subTab = $state<SubTab>("saves");
   let statusFilter = $state<StatusFilter>("all");
   let searchQuery = $state("");
+
+  const availablePlatforms = $derived.by((): SyncPlatform[] => {
+    const set = new Set<SyncPlatform>(["switch"]);
+    for (const r of status?.emulator_roots ?? []) {
+      set.add(r.platform);
+    }
+    for (const s of localSaves) {
+      if (s.platform) set.add(s.platform);
+    }
+    for (const m of localMods) {
+      if (m.platform) set.add(m.platform);
+    }
+    if (comparison) {
+      for (const s of comparison.saves) {
+        if (s.platform) set.add(s.platform);
+      }
+      for (const m of comparison.mods) {
+        if (m.platform) set.add(m.platform);
+      }
+    }
+    const order: SyncPlatform[] = ["switch", "retroarch", "ppsspp", "ps2"];
+    return order.filter((p) => set.has(p));
+  });
+
+  const activePlatformRoots = $derived(
+    (status?.emulator_roots ?? []).filter((r) => r.platform === activePlatform)
+  );
+
+  function platformTabLabel(p: SyncPlatform): string {
+    if (p === "retroarch") return t(locale, "syncEmuRetroarch");
+    if (p === "ppsspp") return t(locale, "syncEmuPpsspp");
+    if (p === "ps2") return t(locale, "syncEmuPs2");
+    return t(locale, "syncEmuSwitch");
+  }
+
+  function itemPlatform(row: { platform?: SyncPlatform; local?: SyncItem | null; remote?: SyncItem | null }): SyncPlatform {
+    return row.platform ?? row.local?.platform ?? row.remote?.platform ?? "switch";
+  }
+
+  function selectPlatformTab(p: SyncPlatform) {
+    activePlatform = p;
+    if (p === "retroarch" && subTab === "mods") {
+      subTab = "saves";
+    }
+    if (p === "switch" && subTab === "config") {
+      subTab = "saves";
+    }
+  }
+
+  $effect(() => {
+    if (!availablePlatforms.includes(activePlatform)) {
+      selectPlatformTab("switch");
+    }
+  });
 
   let deviceNameDraft = $state("");
   let editingName = $state(false);
@@ -180,7 +241,7 @@
   let lastConfigSig = "";
 
   $effect(() => {
-    const sig = `${switch1Dirs.join("|")}::${switch2Dirs.join("|")}::${preferredProfile}::${syncPort}`;
+    const sig = `${switch1Dirs.join("|")}::${switch2Dirs.join("|")}::${preferredProfile}::${syncPort}::${settingsVersion}`;
     if (!mountedOnce) {
       lastConfigSig = sig;
       return;
@@ -295,6 +356,9 @@
         game_name: item.game_name,
         mod_name: item.mod_name,
         kind: item.kind,
+        platform: item.platform ?? "switch",
+        storage: item.storage ?? "directory",
+        is_shared_memcard: item.is_shared_memcard ?? false,
         status: "only_local" as SyncCompareStatus,
         local: item,
         remote: null,
@@ -303,6 +367,7 @@
 
     const q = searchQuery.trim().toLowerCase();
     return list.filter((row) => {
+      if (itemPlatform(row) !== activePlatform) return false;
       if (comparison) {
         if (statusFilter === "diff" && row.status === "in_sync") return false;
         if (statusFilter === "only_local" && row.status !== "only_local") return false;
@@ -323,6 +388,8 @@
     const list = subTab === "mods" ? comparison.mods : comparison.saves;
     const plan: BatchEntry[] = [];
     for (const row of list) {
+      if (itemPlatform(row) !== activePlatform) continue;
+      if (row.is_shared_memcard) continue;
       if (isBatchIgnored(row)) continue;
       if (row.status === "local_newer" || row.status === "only_local") {
         plan.push({ direction: "push", item: row });
@@ -333,8 +400,16 @@
     return plan;
   });
 
-  const savesTotalCount = $derived(comparison ? comparison.saves.length : localSaves.length);
-  const modsTotalCount = $derived(comparison ? comparison.mods.length : localMods.length);
+  const savesTotalCount = $derived(
+    (comparison ? comparison.saves : localSaves).filter(
+      (x) => (x.platform ?? "switch") === activePlatform
+    ).length
+  );
+  const modsTotalCount = $derived(
+    (comparison ? comparison.mods : localMods).filter(
+      (x) => (x.platform ?? "switch") === activePlatform
+    ).length
+  );
 
   const modGameGroups = $derived.by((): ModGameGroup[] => {
     if (subTab !== "mods") return [];
@@ -433,6 +508,29 @@
           allProfiles.push(p);
         }
       }
+      for (const s of res.saves ?? []) {
+        if (!allSaves.some((x) => x.id.toLowerCase() === s.id.toLowerCase())) {
+          allSaves.push(s);
+        }
+      }
+      for (const m of res.mods ?? []) {
+        if (!allMods.some((x) => x.id.toLowerCase() === m.id.toLowerCase())) {
+          allMods.push(m);
+        }
+      }
+    }
+
+    // Also scan configured extra emulator SAF roots (e.g. RetroArch RetroDocumentsProvider).
+    const emuRoots = status?.emulator_roots ?? [];
+    for (const root of emuRoots) {
+      if (!isContentUri(root.path)) continue;
+      if (root.platform !== "retroarch" && root.platform !== "ppsspp" && root.platform !== "ps2") {
+        continue;
+      }
+      const res = await safScanEmulatorSyncTree(root.path, root.platform, (p) => {
+        scanProgress = p;
+      });
+      if (!res.ok) continue;
       for (const s of res.saves ?? []) {
         if (!allSaves.some((x) => x.id.toLowerCase() === s.id.toLowerCase())) {
           allSaves.push(s);
@@ -834,28 +932,39 @@
             files_total: res.files_written,
             percent: 0,
           };
-          const rep = await safReplaceTreeSubdirFromStaging(
-            res.target_source_root,
-            res.rel_target_subpath,
-            res.staged_dir,
-            (p) => {
-              const pct = p.total > 0 ? Math.min(100, Math.round((p.current * 100) / p.total)) : 0;
-              transferProgress = {
-                kind: row.kind,
-                item_id: row.id,
-                game_name: row.game_name,
-                direction: "pull",
-                phase: "writing_saf",
-                bytes_done: 0,
-                bytes_total: 0,
-                files_done: p.current,
-                files_total: p.total,
-                percent: pct,
-              };
+          if (res.is_single_file && res.staged_file) {
+            const pushed = await safPushFileFromCache(
+              res.target_source_root,
+              res.rel_target_subpath,
+              res.staged_file
+            );
+            if (!pushed.ok) {
+              throw new Error(pushed.error ?? "Failed to write received file to Android SAF");
             }
-          );
-          if (!rep.ok) {
-            throw new Error(rep.error ?? "Failed to write received files to Android SAF");
+          } else {
+            const rep = await safReplaceTreeSubdirFromStaging(
+              res.target_source_root,
+              res.rel_target_subpath,
+              res.staged_dir,
+              (p) => {
+                const pct = p.total > 0 ? Math.min(100, Math.round((p.current * 100) / p.total)) : 0;
+                transferProgress = {
+                  kind: row.kind,
+                  item_id: row.id,
+                  game_name: row.game_name,
+                  direction: "pull",
+                  phase: "writing_saf",
+                  bytes_done: 0,
+                  bytes_total: 0,
+                  files_done: p.current,
+                  files_total: p.total,
+                  percent: pct,
+                };
+              }
+            );
+            if (!rep.ok) {
+              throw new Error(rep.error ?? "Failed to write received files to Android SAF");
+            }
           }
           await invoke("sync_record_saf_applied_item", {
             kind: row.kind,
@@ -954,6 +1063,8 @@
       const res = await invoke<{
         ok: boolean;
         staged_dir?: string | null;
+        staged_file?: string | null;
+        is_single_file?: boolean;
         source_root?: string | null;
         rel_path?: string | null;
       }>("sync_restore_backup", {
@@ -962,13 +1073,24 @@
       });
       if (res.staged_dir && res.source_root && res.rel_path && isAndroidSafAvailable()) {
         try {
-          const rep = await safReplaceTreeSubdirFromStaging(
-            res.source_root,
-            res.rel_path,
-            res.staged_dir
-          );
-          if (!rep.ok) {
-            throw new Error(rep.error ?? "Failed to restore backup into Android SAF");
+          if (res.is_single_file && res.staged_file) {
+            const pushed = await safPushFileFromCache(
+              res.source_root,
+              res.rel_path,
+              res.staged_file
+            );
+            if (!pushed.ok) {
+              throw new Error(pushed.error ?? "Failed to restore single-file backup into Android SAF");
+            }
+          } else {
+            const rep = await safReplaceTreeSubdirFromStaging(
+              res.source_root,
+              res.rel_path,
+              res.staged_dir
+            );
+            if (!rep.ok) {
+              throw new Error(rep.error ?? "Failed to restore backup into Android SAF");
+            }
           }
           await invoke("sync_record_saf_applied_item", {
             kind: bkp.kind,
@@ -1046,7 +1168,11 @@
     if (!row.local) return;
     errorMessage = null;
     noticeMessage = null;
-    const defaultFilename = `${row.title_id}_save.zip`;
+    const rawSlugSource =
+      row.platform && row.platform !== "switch" ? row.game_name : row.title_id;
+    const safeSlug =
+      rawSlugSource.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "save";
+    const defaultFilename = `${safeSlug}_save.zip`;
     safSetKeepScreenOn(true);
     try {
       if (host.is_android && isAndroidSafAvailable()) {
@@ -1789,7 +1915,24 @@
     </section>
   {/if}
 
-  <!-- Sub-tabs: Saves / Mods / Backups -->
+  <!-- Dedicated per-emulator tabs (shown when >1 emulator is configured or detected on peer) -->
+  {#if availablePlatforms.length > 1}
+    <div class="flex items-center gap-2 flex-wrap border-b-2 border-[var(--frame)] pb-2.5">
+      {#each availablePlatforms as plat (plat)}
+        <button
+          type="button"
+          onclick={() => selectPlatformTab(plat)}
+          class="neo-btn px-3.5 py-2 text-xs font-black uppercase {activePlatform === plat
+            ? 'neo-btn-dark-border bg-[var(--accent-yellow)] text-[#111318]'
+            : 'bg-[var(--surface)] text-[var(--ink)]'}"
+        >
+          {platformTabLabel(plat)}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  <!-- Sub-tabs: Saves / Mods / Settings & Backup / Backups -->
   <div class="flex items-center justify-between gap-2 flex-wrap">
     <div class="flex items-center gap-2 flex-wrap">
       <button
@@ -1801,15 +1944,28 @@
       >
         {t(locale, "savesTab")} ({savesTotalCount})
       </button>
-      <button
-        type="button"
-        onclick={() => (subTab = "mods")}
-        class="neo-btn px-3.5 py-2 text-xs {subTab === 'mods'
-          ? 'neo-btn-dark-border bg-[var(--accent-sky)] text-[#111318]'
-          : 'bg-[var(--surface)] text-[var(--ink)]'}"
-      >
-        {t(locale, "modsTab")} ({modsTotalCount})
-      </button>
+      {#if activePlatform !== "retroarch"}
+        <button
+          type="button"
+          onclick={() => (subTab = "mods")}
+          class="neo-btn px-3.5 py-2 text-xs {subTab === 'mods'
+            ? 'neo-btn-dark-border bg-[var(--accent-sky)] text-[#111318]'
+            : 'bg-[var(--surface)] text-[var(--ink)]'}"
+        >
+          {t(locale, "modsTab")} ({modsTotalCount})
+        </button>
+      {/if}
+      {#if activePlatform !== "switch"}
+        <button
+          type="button"
+          onclick={() => (subTab = "config")}
+          class="neo-btn px-3.5 py-2 text-xs {subTab === 'config'
+            ? 'neo-btn-dark-border bg-[var(--accent-yellow)] text-[#111318]'
+            : 'bg-[var(--surface)] text-[var(--ink)]'}"
+        >
+          {t(locale, "syncConfigTab")}
+        </button>
+      {/if}
       <button
         type="button"
         onclick={() => (subTab = "backups")}
@@ -1821,7 +1977,7 @@
       </button>
     </div>
 
-    {#if subTab !== "backups"}
+    {#if activePlatform === "switch" && subTab !== "backups"}
       <div class="flex items-center gap-2 flex-wrap">
         <button
           type="button"
@@ -1843,7 +1999,20 @@
     {/if}
   </div>
 
-  {#if subTab === "backups"}
+  {#if subTab === "config" && activePlatform !== "switch"}
+    <EmulatorBundlePanel
+      {locale}
+      {host}
+      platform={activePlatform}
+      roots={activePlatformRoots}
+      {activePeerId}
+      {onOpenSettings}
+      onNotice={(msg) => (noticeMessage = msg)}
+      onError={(msg) => (errorMessage = msg)}
+      onTransferEnd={() => (transferProgress = null)}
+      onRestored={() => void refreshAll(Boolean(activePeerId), true)}
+    />
+  {:else if subTab === "backups"}
     <!-- Backups list with total size, retention prune, and 1-click Restore -->
     <section class="flex flex-col gap-2.5">
       {#if backups.length > 0}
@@ -1961,7 +2130,7 @@
       </div>
 
       <div class="flex items-center gap-2 w-full sm:w-auto flex-wrap">
-        {#if subTab === "saves"}
+        {#if subTab === "saves" && activePlatform === "switch"}
           <button
             type="button"
             onclick={startImportSaveZip}
@@ -2184,16 +2353,18 @@
                         </button>
                       {/if}
                       {#if row.local}
-                        <button
-                          type="button"
-                          disabled={Boolean(busyMessage)}
-                          onclick={() => toggleModDisabled(row)}
-                          class="neo-btn px-2.5 py-1.5 text-[11px] bg-[var(--surface-alt)] text-[var(--ink)]"
-                        >
-                          {row.local.disabled
-                            ? t(locale, "syncEnableModBtn")
-                            : t(locale, "syncDisableModBtn")}
-                        </button>
+                        {#if activePlatform === "switch"}
+                          <button
+                            type="button"
+                            disabled={Boolean(busyMessage)}
+                            onclick={() => toggleModDisabled(row)}
+                            class="neo-btn px-2.5 py-1.5 text-[11px] bg-[var(--surface-alt)] text-[var(--ink)]"
+                          >
+                            {row.local.disabled
+                              ? t(locale, "syncEnableModBtn")
+                              : t(locale, "syncDisableModBtn")}
+                          </button>
+                        {/if}
                         {#if !host.is_android && row.local.local_path}
                           <button
                             type="button"
@@ -2203,14 +2374,16 @@
                             {t(locale, "syncOpenFolderBtn")}
                           </button>
                         {/if}
-                        <button
-                          type="button"
-                          disabled={Boolean(busyMessage)}
-                          onclick={() => (pendingDeleteMod = row)}
-                          class="neo-btn neo-btn-dark-border px-2.5 py-1.5 text-[11px] bg-[var(--accent-coral)] text-[#111318]"
-                        >
-                          {t(locale, "syncDeleteModBtn")}
-                        </button>
+                        {#if activePlatform === "switch"}
+                          <button
+                            type="button"
+                            disabled={Boolean(busyMessage)}
+                            onclick={() => (pendingDeleteMod = row)}
+                            class="neo-btn neo-btn-dark-border px-2.5 py-1.5 text-[11px] bg-[var(--accent-coral)] text-[#111318]"
+                          >
+                            {t(locale, "syncDeleteModBtn")}
+                          </button>
+                        {/if}
                       {/if}
                     </div>
                   </div>
@@ -2228,6 +2401,11 @@
               <div class="min-w-0 flex flex-col gap-0.5">
                 <div class="text-sm font-black text-[var(--ink)] break-words flex items-center gap-1.5 flex-wrap">
                   <span>{row.game_name}</span>
+                  {#if row.is_shared_memcard}
+                    <span class="px-1.5 py-0.5 text-[10px] font-black uppercase bg-[var(--accent-yellow)] text-[#111318]">
+                      {t(locale, "syncSharedMemcardBadge")}
+                    </span>
+                  {/if}
                   {#if isBatchIgnored(row)}
                     <span class="px-1.5 py-0.5 text-[10px] font-black uppercase border border-[var(--frame)] bg-[var(--surface-alt)] text-[var(--muted)]">
                       {t(locale, "syncIgnoredBatchBadge")}
@@ -2398,6 +2576,12 @@
             </span>
           {/if}
         </div>
+
+        {#if pendingTransfer.item.is_shared_memcard}
+          <div class="border-2 border-[#111318] bg-[var(--accent-yellow)] text-[#111318] p-2.5 font-bold">
+            {t(locale, "syncSharedMemcardWarn")}
+          </div>
+        {/if}
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <div class="bg-[var(--bg)] border border-[var(--frame)] p-2.5 flex flex-col gap-0.5">

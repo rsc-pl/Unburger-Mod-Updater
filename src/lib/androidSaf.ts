@@ -72,6 +72,7 @@ export interface SafProgressPayload {
 export interface SafSyncScannedItem {
   id: string;
   title_id: string;
+  game_name?: string;
   mod_name?: string;
   rel_path: string;
   profile_id?: string;
@@ -80,6 +81,28 @@ export interface SafSyncScannedItem {
   last_modified_ms: number;
   sha256: string;
   source_root: string;
+  platform?: "switch" | "retroarch" | "ppsspp" | "ps2";
+  storage?: "directory" | "single_file";
+  is_shared_memcard?: boolean;
+}
+
+export interface SafBundleSectionsResult {
+  ok: boolean;
+  base_subpath?: string;
+  sections?: Array<{
+    id: string;
+    file_count: number;
+    size_bytes: number;
+    uses_portable_merge: boolean;
+  }>;
+  error?: string;
+}
+
+export interface SafExportBundleSectionsResult {
+  ok: boolean;
+  base_subpath?: string;
+  files_copied?: number;
+  error?: string;
 }
 
 export interface SafSyncScanProfile {
@@ -155,6 +178,15 @@ interface NativeSafBridge {
   setKeepScreenOn(enabled: boolean): void;
   setLanDiscoveryLock(enabled: boolean): void;
   scanSwitchSyncTree(callbackId: string, treeUri: string, preferredProfile: string): void;
+  scanEmulatorSyncTree(callbackId: string, treeUri: string, platform: string): void;
+  scanEmulatorBundleSections(callbackId: string, treeUri: string, platform: string): void;
+  exportEmulatorBundleSectionsToCache(
+    callbackId: string,
+    treeUri: string,
+    platform: string,
+    sectionsJson: string,
+    destAbsDir: string
+  ): void;
   exportTreeSubdirToCache(
     callbackId: string,
     treeUri: string,
@@ -244,6 +276,35 @@ export function safGetNativeLibDir(): string {
 
 export function isContentUri(path: string): boolean {
   return path.trim().startsWith("content://");
+}
+
+/**
+ * Convert an Android ExternalStorage SAF tree URI
+ * (`content://com.android.externalstorage.documents/tree/primary%3ARetroArch`)
+ * into a direct filesystem path (`/storage/emulated/0/RetroArch`) usable via All Files Access.
+ */
+export function androidTreeUriToFilePath(uri: string): string {
+  const trimmed = uri.trim();
+  const prefix = "content://com.android.externalstorage.documents/tree/";
+  if (!trimmed.startsWith(prefix)) return trimmed;
+  const segment = trimmed.slice(prefix.length).split("/document/")[0];
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return trimmed;
+  }
+  const colonIdx = decoded.indexOf(":");
+  if (colonIdx <= 0) return trimmed;
+  const vol = decoded.slice(0, colonIdx);
+  const rel = decoded.slice(colonIdx + 1).replace(/^\/+/, "");
+  if (vol.toLowerCase() === "primary") {
+    return rel ? `/storage/emulated/0/${rel}` : "/storage/emulated/0";
+  }
+  if (!vol.includes("/") && !vol.includes("..")) {
+    return rel ? `/storage/${vol}/${rel}` : `/storage/${vol}`;
+  }
+  return trimmed;
 }
 
 export function safGetPermissionStatus(): SafPermissionStatus | null {
@@ -414,6 +475,44 @@ export function safScanSwitchSyncTree(
 ): Promise<SafSyncScanResult> {
   return callNative(
     (b, id) => b.scanSwitchSyncTree(id, treeUri, preferredProfile),
+    onProgress
+  );
+}
+
+export function safScanEmulatorSyncTree(
+  treeUri: string,
+  platform: "retroarch" | "ppsspp" | "ps2",
+  onProgress?: (p: SafProgressPayload) => void
+): Promise<SafSyncScanResult> {
+  return callNative(
+    (b, id) => b.scanEmulatorSyncTree(id, treeUri, platform),
+    onProgress
+  );
+}
+
+export function safScanEmulatorBundleSections(
+  treeUri: string,
+  platform: "retroarch" | "ppsspp" | "ps2"
+): Promise<SafBundleSectionsResult> {
+  return callNative((b, id) => b.scanEmulatorBundleSections(id, treeUri, platform));
+}
+
+export function safExportEmulatorBundleSectionsToCache(
+  treeUri: string,
+  platform: "retroarch" | "ppsspp" | "ps2",
+  sections: string[],
+  destAbsDir: string,
+  onProgress?: (p: SafProgressPayload) => void
+): Promise<SafExportBundleSectionsResult> {
+  return callNative(
+    (b, id) =>
+      b.exportEmulatorBundleSectionsToCache(
+        id,
+        treeUri,
+        platform,
+        JSON.stringify(sections),
+        destAbsDir
+      ),
     onProgress
   );
 }

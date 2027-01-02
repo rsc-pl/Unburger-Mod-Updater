@@ -1,6 +1,8 @@
 pub mod client;
 pub mod discovery;
+pub mod emulators;
 pub mod names;
+pub mod portable_config;
 pub mod protocol;
 pub mod server;
 pub mod storage;
@@ -12,20 +14,32 @@ pub use client::{
     PulledZipInfo,
 };
 pub use discovery::{detect_local_lan_ips, snapshot_discovered_peers, spawn_lan_discovery};
+pub use emulators::{
+    apply_zip_to_single_file, detect_extra_emulator_roots, first_zip_entry_filename,
+    pack_single_file_to_zip, read_param_sfo_title, scan_extra_emulator_items,
+};
 pub use names::{
     generate_auth_token, generate_device_id, generate_japanese_name, generate_pairing_pin,
 };
+pub use portable_config::{
+    create_emulator_backup_bundle, filter_ppsspp_ini, filter_ps2_ini, filter_retroarch_cfg,
+    inspect_emulator_backup_bundle, is_retroarch_portable_key, merge_ppsspp_ini, merge_ps2_ini,
+    merge_retroarch_cfg, restore_emulator_backup_bundle, scan_available_bundle_sections,
+    BundleRestoreResult, BundleSectionSummary, EmulatorBackupBundleManifest,
+    BUNDLE_MANIFEST_FILENAME,
+};
 pub use protocol::{
-    load_backup_retention, load_batch_ignored_ids, load_configured_sync_port,
+    load_backup_retention, load_batch_ignored_ids, load_configured_sync_port, load_emulator_roots,
     load_or_create_identity, load_paired_peers, load_preferred_profile, remove_paired_peer,
-    save_batch_ignored_ids, save_paired_peers, upsert_paired_peer, DeviceIdentity, DiscoveredPeer,
-    PairRequest, PairResponse, PairedPeer, ServerInfoResponse, SwitchProfileInfo, SyncBackupRecord,
-    SyncCompareStatus, SyncConflictInfo, SyncInventory, SyncItem, SyncItemComparison, SyncKind,
+    save_batch_ignored_ids, save_emulator_roots, save_paired_peers, upsert_paired_peer,
+    DeviceIdentity, DiscoveredPeer, EmulatorSyncRoot, PairRequest, PairResponse, PairedPeer,
+    ServerInfoResponse, SwitchProfileInfo, SyncBackupRecord, SyncCompareStatus, SyncConflictInfo,
+    SyncInventory, SyncItem, SyncItemComparison, SyncItemStorage, SyncKind, SyncPlatform,
     SyncTransferResult, DEFAULT_BACKUP_MAX_MODS, DEFAULT_BACKUP_MAX_SAVES,
     SETTING_BACKUP_MAX_MODS, SETTING_BACKUP_MAX_SAVES, SETTING_BATCH_IGNORED_IDS,
     SETTING_CUSTOM_MOD_DIR, SETTING_CUSTOM_SAVE_DIR, SETTING_DEVICE_ID, SETTING_DEVICE_NAME,
-    SETTING_PAIRED_PEERS, SETTING_PREFERRED_PROFILE, SETTING_SAVE_HASH_CACHE, SETTING_SYNC_PORT,
-    SYNC_DEFAULT_PORT, SYNC_DISCOVERY_PORT,
+    SETTING_EMU_ROOTS, SETTING_PAIRED_PEERS, SETTING_PREFERRED_PROFILE, SETTING_SAVE_HASH_CACHE,
+    SETTING_SYNC_PORT, SYNC_DEFAULT_PORT, SYNC_DISCOVERY_PORT,
 };
 pub use server::{
     constant_time_eq, percent_decode, percent_encode, start_sync_server, BoxFuture,
@@ -36,8 +50,8 @@ pub use storage::{
     build_sync_item_from_dir, compare_item_lists, compute_file_sha256, compute_mod_dir_stats,
     compute_save_dir_stats, compute_save_dir_stats_cached, copy_dir_recursive, create_sync_backup,
     delete_mod_desktop, delete_sync_backup, find_preferred_yuzu_profile_dir,
-    find_yuzu_save_zero_root, is_profile_hex, list_switch_profiles, list_sync_backups,
-    load_backup_record, load_save_hash_cache, pack_directory_to_zip,
+    find_yuzu_save_zero_root, is_profile_hex, is_switch_save_title_id, list_switch_profiles,
+    list_sync_backups, load_backup_record, load_save_hash_cache, pack_directory_to_zip,
     pack_directory_to_zip_with_progress, prepare_restore_backup_for_saf, prune_sync_backups,
     resolve_desktop_target_dir, resolve_game_name, restore_sync_backup_desktop, safe_backup_slug,
     save_save_hash_cache, scan_switch_mods_in_roots, scan_switch_saves_in_roots,
@@ -207,6 +221,8 @@ mod tests {
                         backup_path: None,
                         target_path: local.local_path.clone(),
                         staged_dir: None,
+                        staged_file: None,
+                        is_single_file: false,
                         target_source_root: None,
                         rel_target_subpath: None,
                         files_written: 0,
@@ -237,6 +253,8 @@ mod tests {
                     backup_path: backup.map(|p| p.to_string_lossy().to_string()),
                     target_path: Some(target_dir.to_string_lossy().to_string()),
                     staged_dir: None,
+                    staged_file: None,
+                    is_single_file: false,
                     target_source_root: None,
                     rel_target_subpath: None,
                     files_written,
@@ -283,7 +301,17 @@ mod tests {
         let tid_num = u64::from_str_radix(tid_smt, 16).unwrap();
         let mut extra = vec![0u8; 0x40];
         extra[0..8].copy_from_slice(&tid_num.to_le_bytes());
-        fs::write(ryu_slot.join("extraData0"), &extra).unwrap();
+        extra[0x20] = 1; // SaveDataType::Account
+        fs::write(ryu_slot.join("ExtraData0"), &extra).unwrap();
+
+        // Add a newer Ryujinx Cache slot (SaveDataType=5) for the same game; it MUST be ignored.
+        let ryu_cache_slot = ryu.join("bis/user/save/0000000000000002");
+        fs::create_dir_all(ryu_cache_slot.join("0")).unwrap();
+        fs::write(ryu_cache_slot.join("0/cache.bin"), b"not-a-save").unwrap();
+        let mut cache_extra = vec![0u8; 0x40];
+        cache_extra[0..8].copy_from_slice(&tid_num.to_le_bytes());
+        cache_extra[0x20] = 5; // SaveDataType::Cache
+        fs::write(ryu_cache_slot.join("ExtraData0"), &cache_extra).unwrap();
 
         let profiles = list_switch_profiles(std::slice::from_ref(&yuzu));
         assert_eq!(profiles.len(), 2);
@@ -292,7 +320,19 @@ mod tests {
         let saves_all = scan_switch_saves_in_roots(&[yuzu.clone(), ryu.clone()], &titles, None).unwrap();
         assert_eq!(saves_all.len(), 3);
         assert!(saves_all.iter().any(|s| s.title_id == tid_xb3 && s.game_name == "Xenoblade 3"));
-        assert!(saves_all.iter().any(|s| s.title_id == tid_smt && s.game_name == "Shin Megami Tensei V: Vengeance"));
+        let smt_save = saves_all
+            .iter()
+            .find(|s| s.title_id == tid_smt)
+            .expect("SMT V Account save must be detected");
+        assert_eq!(smt_save.game_name, "Shin Megami Tensei V: Vengeance");
+        assert!(
+            smt_save
+                .local_path
+                .as_deref()
+                .unwrap_or("")
+                .contains("0000000000000001"),
+            "Account save slot 1 must not be shadowed by Cache slot 2"
+        );
 
         let saves_prof2 = scan_switch_saves_in_roots(std::slice::from_ref(&yuzu), &titles, Some(prof2)).unwrap();
         assert_eq!(saves_prof2.len(), 1);
@@ -590,5 +630,215 @@ mod tests {
         assert_eq!(removed, 2);
         assert!(freed > 0);
         assert_eq!(list_sync_backups(&backups).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn retroarch_portable_config_merge_and_selective_bundle_restore() {
+        let tmp = tempdir().unwrap();
+        let src_ra = tmp.path().join("pc_retroarch");
+        let dst_ra = tmp.path().join("handheld_retroarch");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(src_ra.join("config/mGBA")).unwrap();
+        fs::create_dir_all(src_ra.join("config/remaps/mGBA")).unwrap();
+        fs::create_dir_all(src_ra.join("saves/mGBA")).unwrap();
+        fs::create_dir_all(&dst_ra).unwrap();
+        fs::create_dir_all(dst_ra.join("saves")).unwrap();
+
+        fs::write(
+            src_ra.join("retroarch.cfg"),
+            "system_directory = \"C:\\\\RetroArch\\\\system\"\n\
+             video_driver = \"d3d11\"\n\
+             video_filter = \"C:\\\\RetroArch\\\\filters\\\\Normal2x.filt\"\n\
+             input_overlay = \":/overlays/gba.cfg\"\n\
+             rewind_enable = \"true\"\n\
+             run_ahead_enabled = \"true\"\n\
+             input_enable_hotkey_btn = \"8\"\n\
+             cheevos_token = \"SECRET\"\n",
+        )
+        .unwrap();
+        fs::write(src_ra.join("config/mGBA/mGBA.opt"), "mgba_solar_sensor_level = \"3\"\n").unwrap();
+        fs::write(src_ra.join("config/remaps/mGBA/mGBA.rmp"), "input_player1_btn_a = \"0\"\n").unwrap();
+        fs::write(src_ra.join("saves/mGBA/Mother 3.srm"), b"pc-save-data").unwrap();
+
+        // Target handheld already has Android paths, Vulkan driver, a non-UTF-8 byte in a local
+        // device label, and its own save!
+        let mut dst_cfg_bytes = b"system_directory = \"/storage/emulated/0/RetroArch/system\"\n\
+video_driver = \"vulkan\"\n\
+audio_device = \"Audio"
+            .to_vec();
+        dst_cfg_bytes.push(0xFF);
+        dst_cfg_bytes.extend_from_slice(b"Dev\"\nrewind_enable = \"false\"\n");
+        fs::write(dst_ra.join("retroarch.cfg"), &dst_cfg_bytes).unwrap();
+        fs::write(dst_ra.join("saves/Mother 3.srm"), b"handheld-save-keep").unwrap();
+
+        let bundle_zip = tmp.path().join("ra_backup.zip");
+        let manifest = create_emulator_backup_bundle(
+            SyncPlatform::Retroarch,
+            &src_ra,
+            &bundle_zip,
+            &[
+                "cfg".to_string(),
+                "core_options".to_string(),
+                "remaps".to_string(),
+                "saves".to_string(),
+            ],
+            "MyPC",
+        )
+        .unwrap();
+        assert_eq!(manifest.platform, SyncPlatform::Retroarch);
+        assert_eq!(manifest.sections.len(), 4);
+
+        let inspected = inspect_emulator_backup_bundle(&bundle_zip).unwrap();
+        assert_eq!(inspected.sections.len(), 4);
+
+        // Selectively restore ONLY cfg + core_options + remaps (do NOT overwrite saves!)
+        let res = restore_emulator_backup_bundle(
+            &bundle_zip,
+            &dst_ra,
+            &[
+                "cfg".to_string(),
+                "core_options".to_string(),
+                "remaps".to_string(),
+            ],
+            &backups,
+        )
+        .unwrap();
+        assert_eq!(res.merged_configs, 1);
+        assert!(res.backup_zip.is_some());
+
+        let merged_cfg = fs::read_to_string(dst_ra.join("retroarch.cfg")).unwrap();
+        // Device-specific paths and driver MUST be preserved!
+        assert!(merged_cfg.contains("system_directory = \"/storage/emulated/0/RetroArch/system\""));
+        assert!(merged_cfg.contains("video_driver = \"vulkan\""));
+        // Portable user settings MUST be merged!
+        assert!(merged_cfg.contains("rewind_enable = \"true\""));
+        assert!(merged_cfg.contains("run_ahead_enabled = \"true\""));
+        assert!(merged_cfg.contains("input_enable_hotkey_btn = \"8\""));
+        // Private tokens and device-specific value paths MUST NOT leak; relative paths MUST stay!
+        assert!(!merged_cfg.contains("SECRET"));
+        assert!(!merged_cfg.contains("Normal2x.filt"));
+        assert!(merged_cfg.contains("input_overlay = \":/overlays/gba.cfg\""));
+        // Core options & remaps restored!
+        assert!(dst_ra.join("config/mGBA/mGBA.opt").is_file());
+        assert!(dst_ra.join("config/remaps/mGBA/mGBA.rmp").is_file());
+        // Unselected saves MUST remain untouched!
+        assert_eq!(
+            fs::read(dst_ra.join("saves/Mother 3.srm")).unwrap(),
+            b"handheld-save-keep"
+        );
+    }
+
+    #[test]
+    fn single_file_save_sync_and_ps2_ini_merge_and_param_sfo() {
+        let tmp = tempdir().unwrap();
+
+        // 1. Single-file save sync does not touch sibling saves
+        let src_dir = tmp.path().join("src_saves");
+        let dst_dir = tmp.path().join("dst_saves");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        fs::write(src_dir.join("GameA.srm"), b"new-srm-payload").unwrap();
+        fs::write(dst_dir.join("GameA.srm"), b"old-srm-payload").unwrap();
+        fs::write(dst_dir.join("GameB.srm"), b"untouched-sibling").unwrap();
+
+        let zip_path = tmp.path().join("gamea.zip");
+        pack_single_file_to_zip(&src_dir.join("GameA.srm"), &zip_path).unwrap();
+        let (written, bkp) = apply_zip_to_single_file(
+            &zip_path,
+            &dst_dir.join("GameA.srm"),
+            &backups,
+            "ra:gamea.srm",
+            "GameA",
+        )
+        .unwrap();
+        assert_eq!(written, 1);
+        let bkp_path = bkp.expect("single-file backup must be created");
+        assert_eq!(fs::read(dst_dir.join("GameA.srm")).unwrap(), b"new-srm-payload");
+        assert_eq!(fs::read(dst_dir.join("GameB.srm")).unwrap(), b"untouched-sibling");
+        assert_eq!(
+            first_zip_entry_filename(&zip_path).as_deref(),
+            Some("GameA.srm")
+        );
+
+        // Restoring a single-file backup must restore the file itself, never turning it into a folder.
+        let staging_dir = tmp.path().join("staging_restore");
+        let (restored_files, restored_target) =
+            restore_sync_backup_desktop(&backups, &staging_dir, &bkp_path.to_string_lossy())
+                .unwrap();
+        assert_eq!(restored_files, 1);
+        assert_eq!(restored_target, dst_dir.join("GameA.srm"));
+        assert!(dst_dir.join("GameA.srm").is_file());
+        assert_eq!(fs::read(dst_dir.join("GameA.srm")).unwrap(), b"old-srm-payload");
+        assert_eq!(fs::read(dst_dir.join("GameB.srm")).unwrap(), b"untouched-sibling");
+
+        // 2. PS2 INI portable merge keeps local [Folders] & Renderer (including UTF-8 BOM)
+        let local_ini = "\u{feff}[Folders]\nBios = /android/bios\n\n[EmuCore/GS]\nRenderer = 14\nupscale_multiplier = 1\n";
+        let remote_ini = "\u{feff}[Folders]\nBios = C:\\PS2\\bios\n\n[EmuCore/GS]\nRenderer = 12\nupscale_multiplier = 3\n\n[EmuCore/Speedhacks]\nvuThread = true\n";
+        let merged = merge_ps2_ini(local_ini, &filter_ps2_ini(remote_ini));
+        assert!(merged.contains("Bios = /android/bios"));
+        assert!(merged.contains("Renderer = 14"));
+        assert!(merged.contains("upscale_multiplier = 3"));
+        assert!(merged.contains("vuThread = true"));
+        assert!(!merged.contains("C:\\PS2\\bios"));
+
+        // 3. Synthetic PARAM.SFO parser reads UTF-8 TITLE cleanly
+        let key_bytes = b"TITLE\0";
+        let val_bytes = b"Sol Trigger\0";
+        let key_table_start = 20u32 + 16u32;
+        let data_table_start = key_table_start + 8u32;
+        let mut sfo = Vec::new();
+        sfo.extend_from_slice(b"\x00PSF");
+        sfo.extend_from_slice(&[1, 1, 0, 0]);
+        sfo.extend_from_slice(&key_table_start.to_le_bytes());
+        sfo.extend_from_slice(&data_table_start.to_le_bytes());
+        sfo.extend_from_slice(&1u32.to_le_bytes());
+        // Entry 0: key_off=0, fmt=0x0204, len=12, max_len=12, data_off=0
+        sfo.extend_from_slice(&0u16.to_le_bytes());
+        sfo.extend_from_slice(&0x0204u16.to_le_bytes());
+        sfo.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
+        sfo.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
+        sfo.extend_from_slice(&0u32.to_le_bytes());
+        sfo.extend_from_slice(key_bytes);
+        sfo.extend_from_slice(&[0, 0]); // pad to 8
+        sfo.extend_from_slice(val_bytes);
+        let sfo_path = tmp.path().join("PARAM.SFO");
+        fs::write(&sfo_path, &sfo).unwrap();
+        assert_eq!(read_param_sfo_title(&sfo_path).as_deref(), Some("Sol Trigger"));
+    }
+
+    #[test]
+    fn switch_title_id_distinguishes_base_dlc_update_and_switch2() {
+        assert!(is_switch_save_title_id("010074F013262000"));
+        assert!(is_switch_save_title_id("040074F013262001"));
+        assert!(is_switch_save_title_id("04007EF01F8AE000"));
+        // Switch 1 DLC and Update IDs must never be treated as standalone save directories.
+        assert!(!is_switch_save_title_id("010074F013262001"));
+        assert!(!is_switch_save_title_id("010074F013262800"));
+        assert!(!is_switch_save_title_id("010074F013263001"));
+
+        let mut map = BTreeMap::new();
+        map.insert("010074F013262000".to_string(), "Xenoblade 3".to_string());
+        map.insert(
+            "040074F013262001".to_string(),
+            "Xenoblade 3 (Switch 2)".to_string(),
+        );
+        assert_eq!(resolve_game_name("010074F013262000", &map, None), "Xenoblade 3");
+        assert_eq!(
+            resolve_game_name("040074F013262001", &map, None),
+            "Xenoblade 3 (Switch 2)"
+        );
+        assert_eq!(
+            resolve_game_name("010074F013262800", &map, None),
+            "Xenoblade 3 (Update)"
+        );
+        assert_eq!(
+            resolve_game_name("010074F013263001", &map, None),
+            "Xenoblade 3 (DLC)"
+        );
+        assert_eq!(
+            resolve_game_name("010074F013262001", &map, None),
+            "Xenoblade 3 (DLC)"
+        );
     }
 }

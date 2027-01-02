@@ -3,10 +3,10 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { cubicOut } from "svelte/easing";
   import { fade, fly } from "svelte/transition";
-  import { isAndroidSafAvailable, safPickDirectory } from "../androidSaf";
+  import { androidTreeUriToFilePath, isAndroidSafAvailable, safPickDirectory } from "../androidSaf";
   import { DEFAULT_CATALOG_URL } from "../config";
   import { t, type Locale } from "../i18n";
-  import type { SwitchProfileInfo } from "../types";
+  import type { EmulatorSyncRoot, SwitchProfileInfo, SyncPlatform } from "../types";
 
   let {
     locale,
@@ -69,6 +69,12 @@
   let draftSyncPort = $state("39445");
   let draftBackupMaxSaves = $state("5");
   let draftBackupMaxMods = $state("2");
+  let draftEmuRoots = $state<EmulatorSyncRoot[]>([]);
+  let syncSettingsLoaded = $state(false);
+  let emuRootsTouched = $state(false);
+  let emuRootsRemoved = $state(false);
+  let newEmuPlatform = $state<SyncPlatform>("retroarch");
+  let newEmuPath = $state("");
 
   $effect(() => {
     draftLocale = locale;
@@ -81,17 +87,88 @@
     draftSw2Dirs = [...switch2Dirs];
     draftProfile = preferredProfile;
     draftSyncPort = String(syncPort || 39445);
-    invoke<{ backup_max_saves?: number; backup_max_mods?: number }>("sync_get_status")
+    syncSettingsLoaded = false;
+    emuRootsTouched = false;
+    emuRootsRemoved = false;
+    let cancelled = false;
+    invoke<{
+      backup_max_saves?: number;
+      backup_max_mods?: number;
+      emulator_roots?: EmulatorSyncRoot[];
+    }>("sync_get_status")
       .then((st) => {
+        if (cancelled) return;
         if (typeof st?.backup_max_saves === "number") {
           draftBackupMaxSaves = String(st.backup_max_saves);
         }
         if (typeof st?.backup_max_mods === "number") {
           draftBackupMaxMods = String(st.backup_max_mods);
         }
+        if (Array.isArray(st?.emulator_roots) && !emuRootsRemoved) {
+          const merged = [...st.emulator_roots];
+          for (const added of draftEmuRoots) {
+            if (!merged.some((r) => r.platform === added.platform && r.path === added.path)) {
+              merged.push(added);
+            }
+          }
+          draftEmuRoots = merged;
+        }
+        syncSettingsLoaded = true;
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   });
+
+  function emuPlatformLabel(p: SyncPlatform): string {
+    if (p === "retroarch") return t(locale, "syncEmuRetroarch");
+    if (p === "ppsspp") return t(locale, "syncEmuPpsspp");
+    if (p === "ps2") return t(locale, "syncEmuPs2");
+    return t(locale, "syncEmuSwitch");
+  }
+
+  function addEmulatorRootEntry(platform: SyncPlatform, path: string, label?: string) {
+    const clean = path.trim();
+    if (!clean) return;
+    if (draftEmuRoots.some((r) => r.platform === platform && r.path === clean)) return;
+    emuRootsTouched = true;
+    draftEmuRoots = [
+      ...draftEmuRoots,
+      {
+        platform,
+        label: label?.trim() || emuPlatformLabel(platform),
+        path: clean,
+      },
+    ];
+  }
+
+  function removeEmulatorRoot(idx: number) {
+    emuRootsTouched = true;
+    emuRootsRemoved = true;
+    draftEmuRoots = draftEmuRoots.filter((_, i) => i !== idx);
+  }
+
+  async function pickExtraEmuFolder() {
+    if (isAndroidSafAvailable()) {
+      const res = await safPickDirectory();
+      if (res.ok && res.uri) newEmuPath = androidTreeUriToFilePath(res.uri);
+    } else {
+      const picked = await open({ directory: true, multiple: false });
+      if (typeof picked === "string") newEmuPath = picked;
+    }
+  }
+
+  async function autoDetectExtraEmulators() {
+    try {
+      const found = await invoke<EmulatorSyncRoot[]>("sync_detect_extra_emulators");
+      for (const item of found) {
+        addEmulatorRootEntry(item.platform, item.path, item.label);
+      }
+    } catch {
+      // Ignore detection failure.
+    }
+  }
 
   function appendUnique(list: string[], value: string): string[] {
     const clean = value.trim();
@@ -155,13 +232,24 @@
     const parsedMaxMods = Number.parseInt(String(draftBackupMaxMods).trim(), 10);
     const validMaxSaves = Number.isInteger(parsedMaxSaves) && parsedMaxSaves >= 0 ? parsedMaxSaves : 5;
     const validMaxMods = Number.isInteger(parsedMaxMods) && parsedMaxMods >= 0 ? parsedMaxMods : 2;
+    if (newEmuPath.trim()) {
+      addEmulatorRootEntry(newEmuPlatform, newEmuPath);
+      newEmuPath = "";
+    }
     try {
-      await invoke("sync_set_backup_retention", {
-        maxSaves: validMaxSaves,
-        maxMods: validMaxMods,
-      });
+      if (syncSettingsLoaded) {
+        await invoke("sync_set_backup_retention", {
+          maxSaves: validMaxSaves,
+          maxMods: validMaxMods,
+        });
+      }
+      if (syncSettingsLoaded || emuRootsTouched) {
+        await invoke("sync_set_emulator_roots", {
+          roots: draftEmuRoots,
+        });
+      }
     } catch {
-      // Non-fatal if sync retention cannot be saved right now.
+      // Non-fatal if sync settings cannot be saved right now.
     }
     await onSave({
       locale: draftLocale,
@@ -405,6 +493,84 @@
             </select>
           </div>
         {/if}
+      </div>
+
+      <!-- Additional LAN Sync Emulators (RetroArch, PPSSPP, PS2) -->
+      <div class="border-2 border-[var(--frame)] bg-[var(--surface-alt)] p-3 flex flex-col gap-2.5">
+        <div class="flex items-start justify-between gap-2 flex-wrap">
+          <div class="flex flex-col gap-0.5">
+            <span class="text-xs font-black uppercase text-[var(--ink)]">
+              {t(locale, "settingsExtraEmusTitle")}
+            </span>
+            <span class="text-[11px] text-[var(--muted)]">
+              {t(locale, "settingsExtraEmusHint")}
+            </span>
+          </div>
+          <button
+            type="button"
+            onclick={autoDetectExtraEmulators}
+            class="neo-btn neo-btn-dark-border px-2.5 py-1 text-[11px] bg-[var(--accent-sky)] text-[#111318]"
+          >
+            {t(locale, "settingsAutoDetectEmusBtn")}
+          </button>
+        </div>
+
+        {#if draftEmuRoots.length > 0}
+          <div class="flex flex-col gap-1.5">
+            {#each draftEmuRoots as emu, idx (`${emu.platform}:${emu.path}`)}
+              <div class="flex items-center gap-2 bg-[var(--bg)] border-2 border-[var(--frame)] px-2.5 py-1.5">
+                <span class="shrink-0 px-1.5 py-0.5 text-[10px] font-black uppercase bg-[var(--accent-yellow)] text-[#111318]">
+                  {emuPlatformLabel(emu.platform)}
+                </span>
+                <span class="flex-1 min-w-0 text-[11px] font-mono truncate" title={emu.path}>
+                  {emu.path}
+                </span>
+                <button
+                  type="button"
+                  onclick={() => removeEmulatorRoot(idx)}
+                  class="shrink-0 px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[var(--accent-coral)] text-[#111318]"
+                >
+                  {t(locale, "removeDir")}
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="flex flex-col sm:flex-row gap-1.5">
+          <select
+            bind:value={newEmuPlatform}
+            class="bg-[var(--bg)] border-2 border-[var(--frame)] px-2 py-1.5 text-xs font-bold text-[var(--ink)]"
+          >
+            <option value="retroarch">{t(locale, "syncEmuRetroarch")}</option>
+            <option value="ppsspp">{t(locale, "syncEmuPpsspp")}</option>
+            <option value="ps2">{t(locale, "syncEmuPs2")}</option>
+          </select>
+          <input
+            type="text"
+            bind:value={newEmuPath}
+            placeholder={t(locale, "settingsEmuPathPlaceholder")}
+            class="flex-1 min-w-0 bg-[var(--bg)] border-2 border-[var(--frame)] px-2.5 py-1.5 text-xs font-mono text-[var(--ink)]"
+          />
+          <button
+            type="button"
+            onclick={pickExtraEmuFolder}
+            class="neo-btn px-2.5 py-1.5 text-xs bg-[var(--surface)] text-[var(--ink)]"
+          >
+            {t(locale, "browseDir")}
+          </button>
+          <button
+            type="button"
+            disabled={!newEmuPath.trim()}
+            onclick={() => {
+              addEmulatorRootEntry(newEmuPlatform, newEmuPath);
+              newEmuPath = "";
+            }}
+            class="neo-btn neo-btn-dark-border px-2.5 py-1.5 text-xs bg-[var(--accent-mint)] text-[#111318] disabled:opacity-40"
+          >
+            + {t(locale, "settingsAddEmuBtn")}
+          </button>
+        </div>
       </div>
 
       <label class="flex items-center gap-2.5 text-xs font-bold cursor-pointer">

@@ -588,7 +588,10 @@
       chosenTid = (selectedTitleId || defTid).toUpperCase();
       const modFolder = prep.payload.mod_folder_name ?? target.switch_meta?.mod_folder_name ?? game.id;
       const prefix = safSwitchBaseSubpath ? `${safSwitchBaseSubpath}/` : "";
-      baseSubPath = `${prefix}${chosenTid}/${modFolder}`;
+      baseSubPath =
+        switchInspection?.layout === "atmosphere_sd"
+          ? `${prefix}${chosenTid}`
+          : `${prefix}${chosenTid}/${modFolder}`;
       installKind = "switch_saf";
     } else if (prep.payload.dest_subdir) {
       baseSubPath = prep.payload.dest_subdir.replace(/^\/+|\/+$/g, "");
@@ -877,7 +880,7 @@
   }
 
   function optionalStateLabel(st?: OptionalPatchStatus): string {
-    if (!st) return "—";
+    if (!st) return "-";
     switch (st.state) {
       case "clean":
         return st.edition ? `${t(locale, "optStateClean")} (${st.edition})` : t(locale, "optStateClean");

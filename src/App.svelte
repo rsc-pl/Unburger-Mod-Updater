@@ -23,6 +23,7 @@
     safInspectSwitchTree,
     safInstallApk,
     safOpenExternalUrl,
+    safPushFileFromCache,
     safReplaceTreeSubdirFromStaging,
     safSetKeepScreenOn,
     safSyncStagingToTree,
@@ -49,7 +50,7 @@
     os: "linux",
     arch: "x86_64",
     host_key: "linux-x64",
-    app_version: "0.3.1",
+    app_version: "0.4.0",
     is_android: false,
   });
 
@@ -103,6 +104,7 @@
   let query = $state("");
   let selectedGameId = $state<string | null>(null);
   let savedScrollY = $state(0);
+  let settingsVersion = $state(0);
   let showSettings = $state(false);
   let showSync = $state(false);
   let showAndroidOnboarding = $state(false);
@@ -432,7 +434,10 @@
                   entry.target.switch_meta?.mod_folder_name ??
                   entry.game.id;
                 const prefix = insp.base_subpath ? `${insp.base_subpath}/` : "";
-                baseSubPath = `${prefix}${chosenTid}/${modFolder}`;
+                baseSubPath =
+                  insp.layout === "atmosphere_sd"
+                    ? `${prefix}${chosenTid}`
+                    : `${prefix}${chosenTid}/${modFolder}`;
                 installKind = "switch_saf";
               } else if (prep.payload.dest_subdir) {
                 baseSubPath = prep.payload.dest_subdir.replace(/^\/+|\/+$/g, "");
@@ -601,6 +606,7 @@
     if (catalogUrl) {
       await syncNow(false);
     }
+    settingsVersion += 1;
   }
 
   async function completeAndroidOnboarding() {
@@ -704,6 +710,17 @@
               });
             } else if (req.op === "replace") {
               const res = await safReplaceTreeSubdirFromStaging(
+                req.tree_uri,
+                req.rel_path,
+                req.local_dir
+              );
+              await invoke("sync_complete_saf_bridge_request", {
+                reqId: req.req_id,
+                ok: res.ok,
+                error: res.error ?? null,
+              });
+            } else if (req.op === "push_file") {
+              const res = await safPushFileFromCache(
                 req.tree_uri,
                 req.rel_path,
                 req.local_dir
@@ -983,6 +1000,7 @@
         {switch2Dirs}
         {preferredProfile}
         {syncPort}
+        {settingsVersion}
         onOpenSettings={() => (showSettings = true)}
         onBackToMods={() => (showSync = false)}
         onProfilesUpdated={(profs) => (detectedProfiles = profs)}

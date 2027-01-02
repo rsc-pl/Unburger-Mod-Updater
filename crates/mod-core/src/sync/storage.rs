@@ -11,14 +11,14 @@ use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::catalog::schema::{is_valid_switch_title_id, CatalogIndex};
+use crate::catalog::schema::{is_valid_switch_title_id, CatalogIndex, PlatformBadge};
 use crate::error::{CoreError, Result};
 use crate::state::{InstallationRecord, StateStore};
 use crate::switch::{detect_switch_layout, SwitchLayoutKind};
 
 use super::protocol::{
-    SwitchProfileInfo, SyncBackupRecord, SyncCompareStatus, SyncItem, SyncItemComparison, SyncKind,
-    SETTING_SAVE_HASH_CACHE,
+    SwitchProfileInfo, SyncBackupRecord, SyncCompareStatus, SyncItem, SyncItemComparison,
+    SyncItemStorage, SyncKind, SyncPlatform, SETTING_SAVE_HASH_CACHE,
 };
 use super::titles::builtin_switch_title;
 
@@ -35,19 +35,46 @@ pub struct DirStats {
     pub sha256: String,
 }
 
+/// Return true when `tid` can hold a Nintendo Switch / Switch 2 save directory.
+/// Switch 1 base application IDs (`0100...`) always end in `000`; `0100...001..FFF`
+/// belong to DLC or updates and never hold standalone player saves.
+/// Switch 2 / Switch 2 Edition IDs (`0400...`) may end in `000` or `001`.
+pub fn is_switch_save_title_id(value: &str) -> bool {
+    if !is_valid_switch_title_id(value) {
+        return false;
+    }
+    let upper = value.to_ascii_uppercase();
+    if upper.starts_with("0100") {
+        return upper.ends_with("000");
+    }
+    true
+}
+
 /// Build a TitleID -> Game Title lookup map from the locally cached catalog index.
+/// Switch 2 Edition TitleIDs (`0400...`) on games that also ship a Switch 1 target
+/// are tagged with ` (Switch 2)` so both editions stay distinct in LAN Sync lists.
 pub fn build_catalog_title_map(store: &StateStore) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     if let Ok(Some(cache)) = store.load_catalog_cache()
         && let Ok(index) = serde_json::from_str::<CatalogIndex>(&cache.raw_json)
     {
         for game in &index.games {
+            let has_sw1 = game
+                .targets
+                .iter()
+                .any(|t| t.platform_badge == PlatformBadge::Switch);
             for target in &game.targets {
+                let is_sw2_target = target.platform_badge == PlatformBadge::Switch2;
                 if let Some(sw) = &target.switch_meta {
                     for tid in &sw.title_ids {
                         let upper = tid.id.trim().to_ascii_uppercase();
                         if is_valid_switch_title_id(&upper) {
-                            map.entry(upper).or_insert_with(|| game.title.clone());
+                            let label = if is_sw2_target && has_sw1 && upper.starts_with("0400") {
+                                format!("{} (Switch 2)", game.title)
+                            } else {
+                                game.title.clone()
+                            };
+                            map.entry(upper).or_insert(label);
                         }
                     }
                 }
@@ -92,6 +119,45 @@ pub fn resolve_game_name(
     if let Some(name) = builtin_switch_title(&tid) {
         return name.to_string();
     }
+
+    // Derive readable labels for Switch 1 Update/DLC TitleIDs and Switch 2 Edition IDs
+    // when they are not listed directly in the catalog or offline TitleDB.
+    if let Ok(val) = u64::from_str_radix(&tid, 16) {
+        let low12 = val & 0xFFF;
+        if tid.starts_with("0100") && low12 != 0 {
+            let candidates: Vec<(u64, &str)> = if low12 == 0x800 {
+                vec![(val & !0xFFF, "Update")]
+            } else {
+                let base_same = val & !0xFFF;
+                let mut v = Vec::new();
+                if base_same >= 0x1000 {
+                    v.push((base_same - 0x1000, "DLC"));
+                }
+                v.push((base_same, "DLC"));
+                v
+            };
+            for (base_val, suffix) in candidates {
+                let base_tid = format!("{base_val:016X}");
+                if let Some(base_name) = title_map
+                    .get(&base_tid)
+                    .map(String::as_str)
+                    .or_else(|| builtin_switch_title(&base_tid))
+                {
+                    return format!("{base_name} ({suffix})");
+                }
+            }
+        } else if tid.starts_with("0400") {
+            let sw1_equiv = format!("0100{}000", &tid[4..13]);
+            if let Some(base_name) = title_map
+                .get(&sw1_equiv)
+                .map(String::as_str)
+                .or_else(|| builtin_switch_title(&sw1_equiv))
+            {
+                return format!("{base_name} (Switch 2)");
+            }
+        }
+    }
+
     format!("Switch Title {tid}")
 }
 
@@ -113,6 +179,10 @@ fn read_ryujinx_game_title(emu_root: &Path, tid_upper: &str) -> Option<String> {
 }
 
 type CollectedFile = (String, PathBuf, u64, i64);
+
+pub(crate) fn is_ignored_junk_file(file_name: &str) -> bool {
+    is_ignored_os_junk_file(file_name)
+}
 
 fn is_ignored_os_junk_file(file_name: &str) -> bool {
     matches!(
@@ -316,8 +386,11 @@ pub fn is_profile_hex(name: &str) -> bool {
     name.len() == 32 && name.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn read_ryujinx_save_title_id(slot_dir: &Path) -> Option<String> {
-    for meta_name in ["extraData0", "extraData1"] {
+/// Read the TitleID and whether the slot is a primary Account save from Ryujinx `ExtraData0`/`extraData0`.
+/// Skips non-gameplay slots (BCAT=2, Temporary=4, Cache=5, SystemBcat=6) so they never shadow
+/// the player's actual Account save (SaveDataType=1).
+fn read_ryujinx_save_meta(slot_dir: &Path) -> Option<(String, bool)> {
+    for meta_name in ["ExtraData0", "extraData0", "ExtraData1", "extraData1"] {
         let p = slot_dir.join(meta_name);
         if let Ok(bytes) = fs::read(&p)
             && bytes.len() >= 8
@@ -327,8 +400,17 @@ fn read_ryujinx_save_title_id(slot_dir: &Path) -> Option<String> {
             ]);
             if val != 0 {
                 let tid = format!("{val:016X}");
-                if is_valid_switch_title_id(&tid) {
-                    return Some(tid);
+                if is_switch_save_title_id(&tid) {
+                    if bytes.len() > 0x20 {
+                        let save_type = bytes[0x20];
+                        // 0=System/synthetic, 1=Account, 3=Device; skip 2=Bcat, 4=Temp, 5=Cache, 6=SystemBcat
+                        match save_type {
+                            0 | 1 => return Some((tid, true)),
+                            3 => return Some((tid, false)),
+                            _ => return None,
+                        }
+                    }
+                    return Some((tid, true));
                 }
             }
         }
@@ -610,7 +692,7 @@ pub fn scan_switch_saves_in_roots_cached(
                     if is_profile_hex(&n) {
                         let count = count_title_subdirs(&p);
                         discovered_profiles.push((p, n, count));
-                    } else if is_valid_switch_title_id(&n) {
+                    } else if is_switch_save_title_id(&n) {
                         direct_tids = true;
                     }
                 }
@@ -647,7 +729,7 @@ pub fn scan_switch_saves_in_roots_cached(
                         continue;
                     }
                     let tid = entry.file_name().to_string_lossy().to_ascii_uppercase();
-                    if !is_valid_switch_title_id(&tid) {
+                    if !is_switch_save_title_id(&tid) {
                         continue;
                     }
                     if !seen_paths.insert(p.clone()) {
@@ -679,7 +761,7 @@ pub fn scan_switch_saves_in_roots_cached(
                 if !data_dir.is_dir() {
                     continue;
                 }
-                let Some(tid) = read_ryujinx_save_title_id(&slot_dir) else {
+                let Some((tid, is_account_save)) = read_ryujinx_save_meta(&slot_dir) else {
                     continue;
                 };
                 if !seen_paths.insert(data_dir.clone()) {
@@ -691,7 +773,7 @@ pub fn scan_switch_saves_in_roots_cached(
                     norm_root: norm_root.clone(),
                     root_str: root_str.clone(),
                     profile_id: None,
-                    is_primary: true,
+                    is_primary: is_account_save,
                 });
             }
         }
@@ -725,6 +807,9 @@ pub fn scan_switch_saves_in_roots_cached(
                 local_path: Some(job.dir.to_string_lossy().to_string()),
                 profile_id: job.profile_id,
                 disabled: false,
+                platform: SyncPlatform::Switch,
+                storage: SyncItemStorage::Directory,
+                is_shared_memcard: false,
             },
             job.is_primary,
         ))
@@ -951,6 +1036,9 @@ pub fn scan_switch_mods_in_roots(
             local_path: Some(job.dir.to_string_lossy().to_string()),
             profile_id: None,
             disabled: job.disabled,
+            platform: SyncPlatform::Switch,
+            storage: SyncItemStorage::Directory,
+            is_shared_memcard: false,
         })
     });
 
@@ -1026,6 +1114,9 @@ pub fn build_sync_item_from_dir(
         local_path,
         profile_id,
         disabled: false,
+        platform: SyncPlatform::Switch,
+        storage: SyncItemStorage::Directory,
+        is_shared_memcard: false,
     }))
 }
 
@@ -1082,6 +1173,10 @@ pub fn compare_item_lists(
             game_name,
             mod_name: ref_item.mod_name.clone(),
             kind: ref_item.kind,
+            platform: ref_item.platform,
+            storage: ref_item.storage,
+            is_shared_memcard: local.as_ref().is_some_and(|i| i.is_shared_memcard)
+                || remote.as_ref().is_some_and(|i| i.is_shared_memcard),
             status,
             local,
             remote,
@@ -1544,6 +1639,31 @@ pub fn restore_sync_backup_desktop(
     ));
     let files_written = unpack_zip_safely(Path::new(&record.zip_path), &tmp_unpack)?;
 
+    let item_lower = record.item_id.to_ascii_lowercase();
+    let is_single_file_backup = target_dir.is_file()
+        || (!target_dir.is_dir()
+            && files_written == 1
+            && (item_lower.starts_with("ra:") || item_lower.starts_with("ps2:card/")));
+
+    if is_single_file_backup {
+        let unpacked_file = fs::read_dir(&tmp_unpack)?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.is_file())
+            .ok_or_else(|| CoreError::Archive("backup archive contains no file".to_string()))?;
+        if let Some(parent) = target_dir.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_dest = target_dir.with_extension("unburger_restore_tmp");
+        fs::copy(&unpacked_file, &tmp_dest)?;
+        if target_dir.is_file() {
+            let _ = fs::remove_file(&target_dir);
+        }
+        fs::rename(&tmp_dest, &target_dir)?;
+        let _ = fs::remove_dir_all(&tmp_unpack);
+        return Ok((1, target_dir));
+    }
+
     if target_dir.exists() {
         fs::remove_dir_all(&target_dir)?;
     }
@@ -1636,6 +1756,23 @@ pub fn apply_zip_to_directory_with_progress(
         let _ = fs::remove_dir_all(&tmp_unpack);
     }
 
+    // For Ryujinx save slots (`.../bis/user/save/<slot>/0`), keep the committed mirror directory `1/`
+    // synchronized when it already exists so Ryujinx never rolls back to stale files.
+    if kind == SyncKind::Save
+        && target_dir.file_name().and_then(|s| s.to_str()) == Some("0")
+        && let Some(slot_dir) = target_dir.parent()
+    {
+        let mirror_dir = slot_dir.join("1");
+        let is_ryu_slot = slot_dir.join("ExtraData0").is_file()
+            || slot_dir.join("extraData0").is_file()
+            || slot_dir.join("ExtraData1").is_file()
+            || slot_dir.join("extraData1").is_file();
+        if is_ryu_slot && mirror_dir.is_dir() {
+            let _ = fs::remove_dir_all(&mirror_dir);
+            let _ = copy_dir_recursive(target_dir, &mirror_dir);
+        }
+    }
+
     Ok((files_written, backup))
 }
 
@@ -1683,11 +1820,15 @@ fn allocate_ryujinx_save_slot(emu_root: &Path, tid_upper: &str) -> Result<PathBu
                 max_slot = slot_num;
             }
             if template_extradata.is_none() {
-                let ed = p.join("extraData0");
-                if let Ok(bytes) = fs::read(&ed)
-                    && bytes.len() >= 0x40
-                {
-                    template_extradata = Some(bytes);
+                for ed_name in ["ExtraData0", "extraData0"] {
+                    let ed = p.join(ed_name);
+                    if let Ok(bytes) = fs::read(&ed)
+                        && bytes.len() >= 0x40
+                        && (bytes[0x20] == 1 || bytes[0x20] == 0)
+                    {
+                        template_extradata = Some(bytes);
+                        break;
+                    }
                 }
             }
         }
@@ -1703,6 +1844,7 @@ fn allocate_ryujinx_save_slot(emu_root: &Path, tid_upper: &str) -> Result<PathBu
         extra.resize(RYUJINX_EXTRADATA_SIZE, 0);
     }
     extra[0..8].copy_from_slice(&tid_u64.to_le_bytes());
+    extra[0x20] = 1; // SaveDataType::Account
     fs::write(slot_dir.join("extraData0"), &extra)?;
     fs::write(slot_dir.join("extraData1"), &extra)?;
 

@@ -860,28 +860,56 @@ class SafBridge(private val activity: MainActivity) {
           val map = cachedChildren(parentDocId)
           val lower = fileName.lowercase(Locale.US)
           val existing = map[lower]
-          val destUri: Uri = if (existing != null && !existing.isDir) {
-            DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
-          } else {
-            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-            val createdUri = DocumentsContract.createDocument(
-              activity.contentResolver,
-              parentUri,
-              "application/octet-stream",
-              fileName
-            ) ?: throw IllegalStateException("Failed to create file '$fileName'")
-            val newId = DocumentsContract.getDocumentId(createdUri)
-            map[lower] = DocEntry(newId, fileName, false)
-            createdUri
+          val expectedSize = localFile.length()
+          var wroteCleanly = false
+
+          if (existing != null && !existing.isDir && existing.name == fileName) {
+            val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+            val truncated = try {
+              activity.contentResolver.openOutputStream(existingUri, "wt")
+            } catch (_: Exception) {
+              null
+            }
+            if (truncated != null) {
+              truncated.use { output ->
+                FileInputStream(localFile).use { input ->
+                  input.copyTo(output, 262144)
+                }
+              }
+              val actualSize = queryDocumentSize(treeUri, existing.docId)
+              if (actualSize == null || actualSize == expectedSize) {
+                wroteCleanly = true
+              }
+            }
           }
 
-          val outStream = activity.contentResolver.openOutputStream(destUri, "wt")
-            ?: activity.contentResolver.openOutputStream(destUri, "w")
-            ?: throw IllegalStateException("Cannot open output stream for '$fileName'")
+          if (!wroteCleanly) {
+            if (existing != null && !existing.isDir) {
+              try {
+                DocumentsContract.deleteDocument(
+                  activity.contentResolver,
+                  DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+                )
+              } catch (_: Exception) {
+                // Ignore if provider prevents delete.
+              }
+            }
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val createdUri = createSafFileExact(parentUri, fileName)
+              ?: if (existing != null && !existing.isDir) {
+                DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+              } else {
+                throw IllegalStateException("Failed to create file '$fileName'")
+              }
+            val newId = DocumentsContract.getDocumentId(createdUri)
+            map[lower] = DocEntry(newId, fileName, false)
 
-          outStream.use { output ->
-            FileInputStream(localFile).use { input ->
-              input.copyTo(output, 262144)
+            val outStream = openSafOutputStreamSafe(createdUri)
+              ?: throw IllegalStateException("Cannot open output stream for '$fileName'")
+            outStream.use { output ->
+              FileInputStream(localFile).use { input ->
+                input.copyTo(output, 262144)
+              }
             }
           }
         }
@@ -1116,7 +1144,7 @@ class SafBridge(private val activity: MainActivity) {
         val modsArr = JSONArray()
         var defaultProfile = ""
 
-        // Phase 1: enumerate top-level save and mod targets so we can report accurate scan progress.
+        // Enumerate top-level save and mod targets first so scan progress reports accurate totals.
         val saveJobs = mutableListOf<Pair<DocEntry, DocEntry>>()
         val nandDir = childMap["nand"]
         if (nandDir != null && nandDir.isDir) {
@@ -1127,7 +1155,7 @@ class SafBridge(private val activity: MainActivity) {
             val profileDirs = listChildren(treeUri, zerosDir.docId)
               .filter { it.isDir && isProfileHex(it.name) }
               .map { p ->
-                val tids = listChildren(treeUri, p.docId).filter { it.isDir && isTitleId(it.name) }
+                val tids = listChildren(treeUri, p.docId).filter { it.isDir && isSwitchSaveTitleId(it.name) }
                 Triple(p, tids.size, tids)
               }
               .sortedWith(compareByDescending<Triple<DocEntry, Int, List<DocEntry>>> { it.second }.thenBy { it.first.name })
@@ -1214,11 +1242,15 @@ class SafBridge(private val activity: MainActivity) {
           notifyScanProgress("saves", force = true)
         }
 
-        // Phase 2: scan saves with persistent hash cache and per-folder error isolation.
+        // Scan saves using persistent hash cache with per-folder error isolation.
         val seenTids = HashSet<String>()
         val hashPrefs = activity.getSharedPreferences("unburger_sync_save_hashes", Context.MODE_PRIVATE)
         val hashEditor = hashPrefs.edit()
-        var hashDirty = false
+        val resetCache = hashPrefs.all.size > 1000
+        var hashDirty = resetCache
+        if (resetCache) {
+          hashEditor.clear()
+        }
         for ((pEntry, tidDir) in saveJobs) {
           val tid = tidDir.name.uppercase(Locale.US)
           doneWork += 1
@@ -1237,7 +1269,7 @@ class SafBridge(private val activity: MainActivity) {
             }
             val relPath = "nand/user/save/0000000000000000/${pEntry.name}/${tidDir.name}"
             val cacheKey = "v2|$treeUriStr|$relPath|${sorted.size}|$totalBytes|$latestMs"
-            val cachedHash = hashPrefs.getString(cacheKey, null)
+            val cachedHash = if (resetCache) null else hashPrefs.getString(cacheKey, null)
             val sha256 = if (!cachedHash.isNullOrEmpty()) {
               cachedHash
             } else {
@@ -1269,7 +1301,7 @@ class SafBridge(private val activity: MainActivity) {
           hashEditor.apply()
         }
 
-        // Phase 3: scan mods (metadata-only manifest digest) with per-folder error isolation.
+        // Scan mods using metadata-only manifest digests with per-folder error isolation.
         val seenModIds = HashSet<String>()
         for ((tidDir, modDir, tidInfo) in modJobs) {
           val tid = tidInfo.first
@@ -1371,7 +1403,7 @@ class SafBridge(private val activity: MainActivity) {
         val treeUri = Uri.parse(treeUriStr)
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val entry = resolvePath(treeUri, rootDocId, relSubPath)
-        if (entry == null || !entry.isDir) {
+        if (entry == null) {
           val res = JSONObject().apply {
             put("ok", true)
             put("exists", false)
@@ -1385,9 +1417,31 @@ class SafBridge(private val activity: MainActivity) {
         if (destRoot.exists()) destRoot.deleteRecursively()
         destRoot.mkdirs()
 
+        val buf = ByteArray(262144)
+        if (!entry.isDir) {
+          val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, entry.docId)
+          val outFile = File(destRoot, entry.name)
+          activity.contentResolver.openInputStream(docUri)?.use { input ->
+            FileOutputStream(outFile).use { output ->
+              while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+              }
+            }
+          } ?: throw IllegalStateException("Cannot read SAF file '${entry.name}'")
+          activity.deliverJsProgress(callbackId, 1, 1, entry.name)
+          val res = JSONObject().apply {
+            put("ok", true)
+            put("exists", true)
+            put("files_copied", 1)
+          }
+          activity.deliverJsCallback(callbackId, res.toString())
+          return@execute
+        }
+
         val files = walkDocFiles(treeUri, entry.docId, "")
         val totalFiles = files.size
-        val buf = ByteArray(262144)
         var copied = 0
         var lastNotifyMs = 0L
         for (f in files) {
@@ -1500,8 +1554,22 @@ class SafBridge(private val activity: MainActivity) {
         }
         val allFiles = stagingDir.walkTopDown().filter { it.isFile }.toList()
         val totalFiles = allFiles.size
-        val writtenLower = HashSet<String>(totalFiles)
+        val writtenExact = HashSet<String>(totalFiles)
         val buf = ByteArray(262144)
+
+        fun streamFileToUri(uri: Uri, src: File) {
+          val outStream = openSafOutputStreamSafe(uri)
+            ?: throw IllegalStateException("Cannot open output stream for '${src.name}'")
+          outStream.use { output ->
+            FileInputStream(src).use { input ->
+              while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+              }
+            }
+          }
+        }
 
         var lastNotifyMs = 0L
         allFiles.forEachIndexed { idx, file ->
@@ -1515,7 +1583,10 @@ class SafBridge(private val activity: MainActivity) {
           val map = cachedChildren(parentDirId)
           val lowerName = fileName.lowercase(Locale.US)
           val existing = map[lowerName]
-          val outStream = if (existing != null && !existing.isDir) {
+          val expectedSize = file.length()
+          var wroteCleanly = false
+
+          if (existing != null && !existing.isDir && existing.name == fileName) {
             val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
             val truncated = try {
               activity.contentResolver.openOutputStream(existingUri, "wt")
@@ -1523,44 +1594,45 @@ class SafBridge(private val activity: MainActivity) {
               null
             }
             if (truncated != null) {
-              truncated
-            } else {
-              // Provider rejected "wt" truncate mode; delete and recreate cleanly so no stale tail bytes remain.
-              try {
-                DocumentsContract.deleteDocument(activity.contentResolver, existingUri)
-              } catch (_: Exception) {
-                // Ignore if provider prevents delete; fallback write below will still attempt overwrite.
+              truncated.use { output ->
+                FileInputStream(file).use { input ->
+                  while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                  }
+                }
               }
-              val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDirId)
-              val createdUri = createSafFileExact(parentUri, fileName)
-              if (createdUri != null) {
-                val newId = DocumentsContract.getDocumentId(createdUri)
-                map[lowerName] = DocEntry(newId, fileName, false)
-                openSafOutputStreamSafe(createdUri)
-              } else {
-                openSafOutputStreamSafe(existingUri)
-              }
-            }
-          } else {
-            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDirId)
-            val createdUri = createSafFileExact(parentUri, fileName)
-              ?: throw IllegalStateException("Failed to create file '$fileName'")
-            val newId = DocumentsContract.getDocumentId(createdUri)
-            map[lowerName] = DocEntry(newId, fileName, false)
-            openSafOutputStreamSafe(createdUri)
-          } ?: throw IllegalStateException("Cannot open output stream for '$fileName'")
-
-          outStream.use { output ->
-            FileInputStream(file).use { input ->
-              while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                output.write(buf, 0, n)
+              // Verify provider actually truncated the file instead of leaving stale tail bytes.
+              val actualSize = queryDocumentSize(treeUri, existing.docId)
+              if (actualSize == null || actualSize == expectedSize) {
+                wroteCleanly = true
               }
             }
           }
 
-          writtenLower.add(rel.lowercase(Locale.US))
+          if (!wroteCleanly) {
+            if (existing != null && !existing.isDir) {
+              val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+              try {
+                DocumentsContract.deleteDocument(activity.contentResolver, existingUri)
+              } catch (_: Exception) {
+                // Ignore if provider prevents delete; createSafFileExact fallback handles it.
+              }
+            }
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDirId)
+            val createdUri = createSafFileExact(parentUri, fileName)
+              ?: if (existing != null && !existing.isDir) {
+                DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+              } else {
+                throw IllegalStateException("Failed to create file '$fileName'")
+              }
+            val newId = DocumentsContract.getDocumentId(createdUri)
+            map[lowerName] = DocEntry(newId, fileName, false)
+            streamFileToUri(createdUri, file)
+          }
+
+          writtenExact.add(rel)
           val now = System.currentTimeMillis()
           val done = idx + 1
           if (done == 1 || done == totalFiles || now - lastNotifyMs >= 90L) {
@@ -1569,9 +1641,9 @@ class SafBridge(private val activity: MainActivity) {
           }
         }
 
-        // Prune stale files inside the replaced save/mod folder.
+        // Prune stale files (including mismatched-case or stray '.bin' files) inside the replaced folder.
         for (old in existingBefore) {
-          if (!writtenLower.contains(old.relPath.lowercase(Locale.US))) {
+          if (!writtenExact.contains(old.relPath)) {
             try {
               val oldUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, old.docId)
               DocumentsContract.deleteDocument(activity.contentResolver, oldUri)
@@ -1627,13 +1699,9 @@ class SafBridge(private val activity: MainActivity) {
   }
 
   private fun createSafFileExact(parentUri: Uri, fileName: String): Uri? {
-    // Extensionless Switch save files (e.g. 'progress', 'system') get a '.bin' suffix under
-    // ExternalStorageProvider if created with 'application/octet-stream'. Try an unmapped MIME type first.
-    val mimeCandidates = if (!fileName.contains('.')) {
-      listOf("application/x-unburger-raw", "application/octet-stream")
-    } else {
-      listOf("application/octet-stream")
-    }
+    // Always try an unmapped MIME type first so Android's ExternalStorageProvider does not
+    // append '.bin' to unknown save extensions (such as '.sav' in Xenoblade 3) or extensionless files.
+    val mimeCandidates = listOf("application/x-unburger-raw", "application/octet-stream")
     for (mime in mimeCandidates) {
       val created = try {
         DocumentsContract.createDocument(activity.contentResolver, parentUri, mime, fileName)
@@ -1643,6 +1711,40 @@ class SafBridge(private val activity: MainActivity) {
       if (created != null) return created
     }
     return null
+  }
+
+  private fun queryDocumentSize(treeUri: Uri, docId: String): Long? {
+    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+    return try {
+      activity.contentResolver.query(
+        docUri,
+        arrayOf(DocumentsContract.Document.COLUMN_SIZE),
+        null,
+        null,
+        null
+      )?.use { c ->
+        if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun queryDocumentName(treeUri: Uri, docId: String): String {
+    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+    return try {
+      activity.contentResolver.query(
+        docUri,
+        arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+        null,
+        null,
+        null
+      )?.use { c ->
+        if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else ""
+      } ?: ""
+    } catch (_: Exception) {
+      ""
+    }
   }
 
   private fun openSafOutputStreamSafe(uri: Uri): java.io.OutputStream? {
@@ -1769,31 +1871,682 @@ class SafBridge(private val activity: MainActivity) {
 
   private fun writeLocalFileToDir(treeUri: Uri, parentDocId: String, fileName: String, localFile: File) {
     val existing = findChild(treeUri, parentDocId, fileName)
-    val destUri: Uri = if (existing != null && !existing.isDir) {
-      DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
-    } else {
-      val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-      DocumentsContract.createDocument(
-        activity.contentResolver,
-        parentUri,
-        "application/octet-stream",
-        fileName
-      ) ?: throw IllegalStateException("Failed to create file '$fileName'")
+    val expectedSize = localFile.length()
+    var wroteCleanly = false
+
+    if (existing != null && !existing.isDir && existing.name == fileName) {
+      val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+      val truncated = try {
+        activity.contentResolver.openOutputStream(existingUri, "wt")
+      } catch (_: Exception) {
+        null
+      }
+      if (truncated != null) {
+        truncated.use { output ->
+          FileInputStream(localFile).use { input ->
+            input.copyTo(output, 262144)
+          }
+        }
+        val actualSize = queryDocumentSize(treeUri, existing.docId)
+        if (actualSize == null || actualSize == expectedSize) {
+          wroteCleanly = true
+        }
+      }
     }
 
-    val outStream = activity.contentResolver.openOutputStream(destUri, "wt")
-      ?: activity.contentResolver.openOutputStream(destUri, "w")
-      ?: throw IllegalStateException("Cannot open output stream for '$fileName'")
-
-    outStream.use { output ->
-      FileInputStream(localFile).use { input ->
-        input.copyTo(output, 65536)
+    if (!wroteCleanly) {
+      if (existing != null && !existing.isDir) {
+        try {
+          DocumentsContract.deleteDocument(
+            activity.contentResolver,
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+          )
+        } catch (_: Exception) {
+          // Ignore if provider prevents delete.
+        }
+      }
+      val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+      val destUri = createSafFileExact(parentUri, fileName)
+        ?: if (existing != null && !existing.isDir) {
+          DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+        } else {
+          throw IllegalStateException("Failed to create file '$fileName'")
+        }
+      val outStream = openSafOutputStreamSafe(destUri)
+        ?: throw IllegalStateException("Cannot open output stream for '$fileName'")
+      outStream.use { output ->
+        FileInputStream(localFile).use { input ->
+          input.copyTo(output, 262144)
+        }
       }
     }
   }
 
   private fun isTitleId(name: String): Boolean {
     return name.length == 16 && name.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+  }
+
+  private fun isSwitchSaveTitleId(name: String): Boolean {
+    if (!isTitleId(name)) return false
+    val upper = name.uppercase(Locale.US)
+    if (upper.startsWith("0100")) {
+      return upper.endsWith("000")
+    }
+    return true
+  }
+
+  private fun isRetroArchSaveExt(ext: String): Boolean {
+    return when (ext.lowercase(Locale.US)) {
+      "srm", "sav", "dsv", "mcr", "mcd", "eep", "fla", "sra", "rtc", "mpk", "brm", "nv" -> true
+      else -> false
+    }
+  }
+
+  private fun isPs2MemcardExt(ext: String): Boolean {
+    return when (ext.lowercase(Locale.US)) {
+      "ps2", "mcd", "mcr" -> true
+      else -> false
+    }
+  }
+
+  private fun isIgnoredSyncJunk(name: String): Boolean {
+    val lower = name.lowercase(Locale.US)
+    return lower == ".ds_store" || lower == "thumbs.db" || lower == "desktop.ini" || lower == ".nomedia"
+  }
+
+  private fun copySafDocToLocalFile(treeUri: Uri, docId: String, outFile: File, buf: ByteArray) {
+    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+    outFile.parentFile?.mkdirs()
+    activity.contentResolver.openInputStream(docUri)?.use { input ->
+      FileOutputStream(outFile).use { output ->
+        while (true) {
+          val n = input.read(buf)
+          if (n <= 0) break
+          output.write(buf, 0, n)
+        }
+      }
+    } ?: throw IllegalStateException("Cannot read SAF file '${outFile.name}'")
+  }
+
+  private fun computeSingleSafFileSha256(treeUri: Uri, docId: String, buf: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+    activity.contentResolver.openInputStream(docUri)?.use { input ->
+      while (true) {
+        val n = input.read(buf)
+        if (n <= 0) break
+        digest.update(buf, 0, n)
+      }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+  }
+
+  private fun readParamSfoTitleFromBytes(data: ByteArray): String? {
+    if (data.size < 20) return null
+    if (data[0].toInt() != 0x00 || data[1].toInt() != 0x50 || data[2].toInt() != 0x53 || data[3].toInt() != 0x46) {
+      return null
+    }
+    fun u16(off: Int): Int = (data[off].toInt() and 0xFF) or ((data[off + 1].toInt() and 0xFF) shl 8)
+    fun u32(off: Int): Int =
+      (data[off].toInt() and 0xFF) or
+        ((data[off + 1].toInt() and 0xFF) shl 8) or
+        ((data[off + 2].toInt() and 0xFF) shl 16) or
+        ((data[off + 3].toInt() and 0xFF) shl 24)
+    val keyTableStart = u32(8)
+    val dataTableStart = u32(12)
+    val entryCount = u32(16).coerceAtMost(256)
+    for (i in 0 until entryCount) {
+      val off = 20 + i * 16
+      if (off + 16 > data.size) break
+      val keyOff = u16(off)
+      val dataLen = u32(off + 4)
+      val dataOff = u32(off + 12)
+      val keyPos = keyTableStart + keyOff
+      if (keyPos < 0 || keyPos >= data.size) continue
+      var keyEnd = keyPos
+      while (keyEnd < data.size && data[keyEnd].toInt() != 0) keyEnd++
+      val key = String(data, keyPos, keyEnd - keyPos, Charsets.UTF_8)
+      if (key == "TITLE") {
+        val valPos = dataTableStart + dataOff
+        if (valPos < 0 || valPos >= data.size) return null
+        val maxEnd = (valPos + dataLen).coerceAtMost(data.size)
+        var end = valPos
+        while (end < maxEnd && data[end].toInt() != 0) end++
+        val title = String(data, valPos, end - valPos, Charsets.UTF_8).replace('\\n', ' ').trim()
+        return if (title.isNotEmpty()) title else null
+      }
+    }
+    return null
+  }
+
+  private fun resolveEmulatorBundleBase(treeUri: Uri, rootDocId: String, platform: String): Pair<String, String> {
+    val rootChildren = listChildren(treeUri, rootDocId).associateBy { it.name.lowercase(Locale.US) }
+    return when (platform.lowercase(Locale.US)) {
+      "retroarch" -> {
+        if (rootChildren.containsKey("retroarch.cfg") || rootChildren.containsKey("config") || rootChildren.containsKey("saves")) {
+          Pair(rootDocId, "")
+        } else {
+          val filesDir = rootChildren["files"]
+          if (filesDir != null && filesDir.isDir) {
+            val sub = listChildren(treeUri, filesDir.docId).associateBy { it.name.lowercase(Locale.US) }
+            if (sub.containsKey("retroarch.cfg") || sub.containsKey("config") || sub.containsKey("saves")) {
+              Pair(filesDir.docId, "files")
+            } else {
+              Pair(rootDocId, "")
+            }
+          } else {
+            Pair(rootDocId, "")
+          }
+        }
+      }
+      "ppsspp" -> {
+        val pspDir = rootChildren["psp"]
+        if (pspDir != null && pspDir.isDir) {
+          val sub = listChildren(treeUri, pspDir.docId).associateBy { it.name.lowercase(Locale.US) }
+          if (sub.containsKey("savedata") || sub.containsKey("system") || sub.containsKey("textures")) {
+            Pair(pspDir.docId, pspDir.name)
+          } else {
+            Pair(rootDocId, "")
+          }
+        } else {
+          Pair(rootDocId, "")
+        }
+      }
+      else -> Pair(rootDocId, "")
+    }
+  }
+
+  @JavascriptInterface
+  fun scanEmulatorSyncTree(callbackId: String, treeUriStr: String, platformRaw: String) {
+    ioExecutor.execute {
+      try {
+        val platform = platformRaw.lowercase(Locale.US).trim()
+        val treeUri = Uri.parse(treeUriStr)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val (baseDocId, basePrefix) = resolveEmulatorBundleBase(treeUri, rootDocId, platform)
+        val baseChildren = listChildren(treeUri, baseDocId).associateBy { it.name.lowercase(Locale.US) }
+        val savesArr = JSONArray()
+        val modsArr = JSONArray()
+        val hashPrefs = activity.getSharedPreferences("unburger_sync_save_hashes", Context.MODE_PRIVATE)
+        val hashEditor = hashPrefs.edit()
+        val resetCache = hashPrefs.all.size > 1000
+        var hashDirty = resetCache
+        if (resetCache) hashEditor.clear()
+        val buf = ByteArray(131072)
+
+        fun joinBase(sub: String): String {
+          return if (basePrefix.isEmpty()) sub else "$basePrefix/$sub"
+        }
+
+        when (platform) {
+          "retroarch" -> {
+            val savesEntry = baseChildren["saves"] ?: run {
+              val rootName = queryDocumentName(treeUri, rootDocId)
+              if (rootName.equals("saves", ignoreCase = true)) DocEntry(rootDocId, rootName, true) else null
+            }
+            if (savesEntry != null && savesEntry.isDir) {
+              val savesPrefix = if (savesEntry.docId == rootDocId) "" else joinBase(savesEntry.name)
+              val candidates = mutableListOf<Triple<DocEntry, String, String>>()
+              for (entry in listChildren(treeUri, savesEntry.docId)) {
+                if (isIgnoredSyncJunk(entry.name)) continue
+                if (!entry.isDir) {
+                  val ext = entry.name.substringAfterLast('.', "")
+                  if (isRetroArchSaveExt(ext) && entry.size > 0) {
+                    val rel = if (savesPrefix.isEmpty()) entry.name else "$savesPrefix/${entry.name}"
+                    candidates.add(Triple(entry, ext.uppercase(Locale.US), rel))
+                  }
+                } else {
+                  val coreName = entry.name
+                  for (sub in listChildren(treeUri, entry.docId)) {
+                    if (sub.isDir || isIgnoredSyncJunk(sub.name)) continue
+                    val ext = sub.name.substringAfterLast('.', "")
+                    if (isRetroArchSaveExt(ext) && sub.size > 0) {
+                      val rel = if (savesPrefix.isEmpty()) "$coreName/${sub.name}" else "$savesPrefix/$coreName/${sub.name}"
+                      candidates.add(Triple(sub, coreName, rel))
+                    }
+                  }
+                }
+              }
+              val seen = HashSet<String>()
+              candidates.forEachIndexed { idx, (fileEntry, coreOrExt, relPath) ->
+                val id = "ra:${fileEntry.name.lowercase(Locale.US)}"
+                if (!seen.add(id)) return@forEachIndexed
+                try {
+                  val cacheKey = "v2|$treeUriStr|$relPath|1|${fileEntry.size}|${fileEntry.lastModified}"
+                  val cached = if (resetCache) null else hashPrefs.getString(cacheKey, null)
+                  val sha = cached ?: computeSingleSafFileSha256(treeUri, fileEntry.docId, buf).also {
+                    hashEditor.putString(cacheKey, it)
+                    hashDirty = true
+                  }
+                  val stem = fileEntry.name.substringBeforeLast('.')
+                  savesArr.put(JSONObject().apply {
+                    put("id", id)
+                    put("title_id", coreOrExt)
+                    put("game_name", stem)
+                    put("rel_path", relPath)
+                    put("size_bytes", fileEntry.size)
+                    put("file_count", 1)
+                    put("last_modified_ms", fileEntry.lastModified)
+                    put("sha256", sha)
+                    put("source_root", treeUriStr)
+                    put("platform", "retroarch")
+                    put("storage", "single_file")
+                    put("is_shared_memcard", false)
+                  })
+                } catch (_: Exception) {
+                  // Skip unreadable file so one broken entry cannot abort the scan.
+                }
+                if (idx == 0 || idx == candidates.lastIndex || idx % 10 == 0) {
+                  activity.deliverJsProgress(callbackId, idx + 1, candidates.size.coerceAtLeast(1), fileEntry.name)
+                }
+              }
+            }
+          }
+
+          "ppsspp" -> {
+            val savedataDir = baseChildren["savedata"]
+            if (savedataDir != null && savedataDir.isDir) {
+              val slots = listChildren(treeUri, savedataDir.docId).filter { it.isDir && !it.name.startsWith(".") }
+              slots.forEachIndexed { idx, slot ->
+                try {
+                  val walked = walkDocFiles(treeUri, slot.docId, "")
+                  if (walked.isEmpty()) return@forEachIndexed
+                  val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+                  var totalBytes = 0L
+                  var latestMs = slot.lastModified
+                  var sfoDocId: String? = null
+                  for (f in sorted) {
+                    totalBytes += f.size
+                    if (f.lastModified > latestMs) latestMs = f.lastModified
+                    if (f.relPath.equals("PARAM.SFO", ignoreCase = true)) sfoDocId = f.docId
+                  }
+                  val relPath = joinBase("${savedataDir.name}/${slot.name}")
+                  val cacheKey = "v2|$treeUriStr|$relPath|${sorted.size}|$totalBytes|$latestMs"
+                  val cached = if (resetCache) null else hashPrefs.getString(cacheKey, null)
+                  val sha = cached ?: computeDocFilesContentSha256(treeUri, sorted).also {
+                    hashEditor.putString(cacheKey, it)
+                    hashDirty = true
+                  }
+                  val title = sfoDocId?.let { id ->
+                    try {
+                      val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                      activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let { readParamSfoTitleFromBytes(it) }
+                    } catch (_: Exception) {
+                      null
+                    }
+                  } ?: slot.name
+                  savesArr.put(JSONObject().apply {
+                    put("id", "psp:${slot.name}")
+                    put("title_id", slot.name.take(9).uppercase(Locale.US))
+                    put("game_name", "$title (${slot.name})")
+                    put("rel_path", relPath)
+                    put("size_bytes", totalBytes)
+                    put("file_count", sorted.size)
+                    put("last_modified_ms", latestMs)
+                    put("sha256", sha)
+                    put("source_root", treeUriStr)
+                    put("platform", "ppsspp")
+                    put("storage", "directory")
+                    put("is_shared_memcard", false)
+                  })
+                } catch (_: Exception) {
+                  // Skip unreadable slot.
+                }
+                activity.deliverJsProgress(callbackId, idx + 1, slots.size.coerceAtLeast(1), slot.name)
+              }
+            }
+            val texturesDir = baseChildren["textures"]
+            if (texturesDir != null && texturesDir.isDir) {
+              for (tex in listChildren(treeUri, texturesDir.docId)) {
+                if (!tex.isDir || tex.name.startsWith(".")) continue
+                try {
+                  val walked = walkDocFiles(treeUri, tex.docId, "")
+                  if (walked.isEmpty()) continue
+                  val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+                  var totalBytes = 0L
+                  var latestMs = tex.lastModified
+                  for (f in sorted) {
+                    totalBytes += f.size
+                    if (f.lastModified > latestMs) latestMs = f.lastModified
+                  }
+                  val gid = tex.name.uppercase(Locale.US)
+                  modsArr.put(JSONObject().apply {
+                    put("id", "psp:tex/$gid")
+                    put("title_id", gid)
+                    put("game_name", gid)
+                    put("mod_name", "HD Textures")
+                    put("rel_path", joinBase("${texturesDir.name}/${tex.name}"))
+                    put("size_bytes", totalBytes)
+                    put("file_count", sorted.size)
+                    put("last_modified_ms", latestMs)
+                    put("sha256", computeDocFilesManifestSha256(sorted))
+                    put("source_root", treeUriStr)
+                    put("platform", "ppsspp")
+                    put("storage", "directory")
+                    put("is_shared_memcard", false)
+                  })
+                } catch (_: Exception) {
+                  // Skip unreadable texture dir.
+                }
+              }
+            }
+          }
+
+          "ps2" -> {
+            val memDir = baseChildren["memcards"] ?: run {
+              val rootName = queryDocumentName(treeUri, rootDocId)
+              if (rootName.equals("memcards", ignoreCase = true)) DocEntry(rootDocId, rootName, true) else null
+            }
+            if (memDir != null && memDir.isDir) {
+              val memPrefix = if (memDir.docId == rootDocId) "" else joinBase(memDir.name)
+              for (entry in listChildren(treeUri, memDir.docId)) {
+                if (isIgnoredSyncJunk(entry.name) || entry.name.startsWith(".")) continue
+                try {
+                  if (entry.isDir) {
+                    val subDirs = listChildren(treeUri, entry.docId)
+                      .filter { it.isDir && !it.name.startsWith(".") && !it.name.startsWith("_") }
+                    if (subDirs.isNotEmpty()) {
+                      for (slot in subDirs) {
+                        val walked = walkDocFiles(treeUri, slot.docId, "")
+                        if (walked.isEmpty()) continue
+                        val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+                        var totalBytes = 0L
+                        var latestMs = slot.lastModified
+                        for (f in sorted) {
+                          totalBytes += f.size
+                          if (f.lastModified > latestMs) latestMs = f.lastModified
+                        }
+                        val relPath = if (memPrefix.isEmpty()) "${entry.name}/${slot.name}" else "$memPrefix/${entry.name}/${slot.name}"
+                        val cacheKey = "v2|$treeUriStr|$relPath|${sorted.size}|$totalBytes|$latestMs"
+                        val cached = if (resetCache) null else hashPrefs.getString(cacheKey, null)
+                        val sha = cached ?: computeDocFilesContentSha256(treeUri, sorted).also {
+                          hashEditor.putString(cacheKey, it)
+                          hashDirty = true
+                        }
+                        savesArr.put(JSONObject().apply {
+                          put("id", "ps2:slot/${slot.name}")
+                          put("title_id", slot.name.uppercase(Locale.US))
+                          put("game_name", slot.name)
+                          put("rel_path", relPath)
+                          put("size_bytes", totalBytes)
+                          put("file_count", sorted.size)
+                          put("last_modified_ms", latestMs)
+                          put("sha256", sha)
+                          put("source_root", treeUriStr)
+                          put("platform", "ps2")
+                          put("storage", "directory")
+                          put("is_shared_memcard", false)
+                        })
+                      }
+                    } else {
+                      val walked = walkDocFiles(treeUri, entry.docId, "")
+                      if (walked.isEmpty()) continue
+                      val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+                      var totalBytes = 0L
+                      var latestMs = entry.lastModified
+                      for (f in sorted) {
+                        totalBytes += f.size
+                        if (f.lastModified > latestMs) latestMs = f.lastModified
+                      }
+                      val relPath = if (memPrefix.isEmpty()) entry.name else "$memPrefix/${entry.name}"
+                      val sha = computeDocFilesContentSha256(treeUri, sorted)
+                      savesArr.put(JSONObject().apply {
+                        put("id", "ps2:card/${entry.name.lowercase(Locale.US)}")
+                        put("title_id", "MEMCARD")
+                        put("game_name", entry.name)
+                        put("rel_path", relPath)
+                        put("size_bytes", totalBytes)
+                        put("file_count", sorted.size)
+                        put("last_modified_ms", latestMs)
+                        put("sha256", sha)
+                        put("source_root", treeUriStr)
+                        put("platform", "ps2")
+                        put("storage", "directory")
+                        put("is_shared_memcard", true)
+                      })
+                    }
+                  } else {
+                    val ext = entry.name.substringAfterLast('.', "")
+                    if (!isPs2MemcardExt(ext) || entry.size <= 0) continue
+                    val relPath = if (memPrefix.isEmpty()) entry.name else "$memPrefix/${entry.name}"
+                    val cacheKey = "v2|$treeUriStr|$relPath|1|${entry.size}|${entry.lastModified}"
+                    val cached = if (resetCache) null else hashPrefs.getString(cacheKey, null)
+                    val sha = cached ?: computeSingleSafFileSha256(treeUri, entry.docId, buf).also {
+                      hashEditor.putString(cacheKey, it)
+                      hashDirty = true
+                    }
+                    savesArr.put(JSONObject().apply {
+                      put("id", "ps2:card/${entry.name.lowercase(Locale.US)}")
+                      put("title_id", "MEMCARD")
+                      put("game_name", entry.name)
+                      put("rel_path", relPath)
+                      put("size_bytes", entry.size)
+                      put("file_count", 1)
+                      put("last_modified_ms", entry.lastModified)
+                      put("sha256", sha)
+                      put("source_root", treeUriStr)
+                      put("platform", "ps2")
+                      put("storage", "single_file")
+                      put("is_shared_memcard", true)
+                    })
+                  }
+                } catch (_: Exception) {
+                  // Skip unreadable memcard entry.
+                }
+              }
+            }
+            val texDir = baseChildren["textures"]
+            if (texDir != null && texDir.isDir) {
+              for (tex in listChildren(treeUri, texDir.docId)) {
+                if (!tex.isDir || tex.name.startsWith(".")) continue
+                try {
+                  val walked = walkDocFiles(treeUri, tex.docId, "")
+                  if (walked.isEmpty()) continue
+                  val sorted = walked.sortedBy { it.relPath.lowercase(Locale.US) }
+                  var totalBytes = 0L
+                  var latestMs = tex.lastModified
+                  for (f in sorted) {
+                    totalBytes += f.size
+                    if (f.lastModified > latestMs) latestMs = f.lastModified
+                  }
+                  val serial = tex.name.uppercase(Locale.US)
+                  modsArr.put(JSONObject().apply {
+                    put("id", "ps2:tex/$serial")
+                    put("title_id", serial)
+                    put("game_name", serial)
+                    put("mod_name", "HD Textures")
+                    put("rel_path", joinBase("${texDir.name}/${tex.name}"))
+                    put("size_bytes", totalBytes)
+                    put("file_count", sorted.size)
+                    put("last_modified_ms", latestMs)
+                    put("sha256", computeDocFilesManifestSha256(sorted))
+                    put("source_root", treeUriStr)
+                    put("platform", "ps2")
+                    put("storage", "directory")
+                    put("is_shared_memcard", false)
+                  })
+                } catch (_: Exception) {
+                  // Skip unreadable texture dir.
+                }
+              }
+            }
+          }
+        }
+
+        if (hashDirty) hashEditor.apply()
+        val res = JSONObject().apply {
+          put("ok", true)
+          put("saves", savesArr)
+          put("mods", modsArr)
+        }
+        activity.deliverJsCallback(callbackId, res.toString())
+      } catch (e: Exception) {
+        deliverError(callbackId, e)
+      }
+    }
+  }
+
+  private fun collectBundleSectionEntries(
+    treeUri: Uri,
+    baseDocId: String,
+    platform: String
+  ): LinkedHashMap<String, Pair<Boolean, List<WalkedDocFile>>> {
+    val result = LinkedHashMap<String, Pair<Boolean, List<WalkedDocFile>>>()
+    val children = listChildren(treeUri, baseDocId).associateBy { it.name.lowercase(Locale.US) }
+
+    fun walkDirUnder(entry: DocEntry?, relPrefix: String, filterFn: (WalkedDocFile) -> Boolean = { true }): List<WalkedDocFile> {
+      if (entry == null || !entry.isDir) return emptyList()
+      return walkDocFiles(treeUri, entry.docId, relPrefix).filter { !isIgnoredSyncJunk(it.relPath.substringAfterLast('/')) && filterFn(it) }
+    }
+
+    when (platform.lowercase(Locale.US)) {
+      "retroarch" -> {
+        val cfgEntry = children["retroarch.cfg"]?.takeIf { !it.isDir }
+          ?: children["files"]?.takeIf { it.isDir }?.let { findChild(treeUri, it.docId, "retroarch.cfg")?.takeIf { f -> !f.isDir } }
+        if (cfgEntry != null) {
+          val cfgRel = if (children["retroarch.cfg"] != null) "retroarch.cfg" else "files/retroarch.cfg"
+          result["cfg"] = Pair(true, listOf(WalkedDocFile(cfgRel, cfgEntry.docId, cfgEntry.size, cfgEntry.lastModified)))
+        }
+        val configDir = children["config"]
+        val configFiles = walkDirUnder(configDir, "config")
+        val coreOpts = configFiles.filter { it.relPath.lowercase(Locale.US).endsWith(".opt") }
+        if (coreOpts.isNotEmpty()) result["core_options"] = Pair(false, coreOpts)
+        val remaps = configFiles.filter { it.relPath.lowercase(Locale.US).startsWith("config/remaps/") }
+        if (remaps.isNotEmpty()) result["remaps"] = Pair(false, remaps)
+        val overrides = configFiles.filter {
+          val l = it.relPath.lowercase(Locale.US)
+          l.endsWith(".cfg") && !l.startsWith("config/remaps/")
+        }
+        if (overrides.isNotEmpty()) result["overrides"] = Pair(true, overrides)
+        val shadersPresets = children["shaders"]?.takeIf { it.isDir }?.let { findChild(treeUri, it.docId, "presets") }
+        val shaders = walkDirUnder(shadersPresets, "shaders/presets")
+        if (shaders.isNotEmpty()) result["shaders"] = Pair(false, shaders)
+        val cheats = walkDirUnder(children["cheats"], "cheats")
+        if (cheats.isNotEmpty()) result["cheats"] = Pair(false, cheats)
+        val overlays = walkDirUnder(children["overlays"], "overlays")
+        if (overlays.isNotEmpty()) result["overlays"] = Pair(false, overlays)
+        val saves = walkDirUnder(children["saves"], "saves")
+        if (saves.isNotEmpty()) result["saves"] = Pair(false, saves)
+      }
+      "ppsspp" -> {
+        val sysDir = children["system"]
+        val sysFiles = walkDirUnder(sysDir, "SYSTEM")
+        val ini = sysFiles.filter { it.relPath.equals("SYSTEM/ppsspp.ini", ignoreCase = true) }
+        if (ini.isNotEmpty()) result["ini"] = Pair(true, ini)
+        val controls = sysFiles.filter { it.relPath.equals("SYSTEM/controls.ini", ignoreCase = true) }
+        if (controls.isNotEmpty()) result["controls"] = Pair(false, controls)
+        val gameConfigs = sysFiles.filter {
+          val l = it.relPath.lowercase(Locale.US)
+          l.endsWith("_ppsspp.ini")
+        }
+        if (gameConfigs.isNotEmpty()) result["game_configs"] = Pair(true, gameConfigs)
+        val cheats = walkDirUnder(children["cheats"], "CHEATS")
+        if (cheats.isNotEmpty()) result["cheats"] = Pair(false, cheats)
+        val saves = walkDirUnder(children["savedata"], "SAVEDATA")
+        if (saves.isNotEmpty()) result["saves"] = Pair(false, saves)
+      }
+      "ps2" -> {
+        val inisDir = children["inis"]
+        if (inisDir != null && inisDir.isDir) {
+          val iniCandidates = listOf("pcsx2.ini", "armsx2.ini", "aethersx2.ini", "nethersx2.ini")
+          val mainIni = listChildren(treeUri, inisDir.docId).firstOrNull { !it.isDir && it.name.lowercase(Locale.US) in iniCandidates }
+          if (mainIni != null) {
+            result["ini"] = Pair(true, listOf(WalkedDocFile("inis/${mainIni.name}", mainIni.docId, mainIni.size, mainIni.lastModified)))
+          }
+        }
+        val gameSettings = walkDirUnder(children["gamesettings"], "gamesettings")
+        if (gameSettings.isNotEmpty()) result["gamesettings"] = Pair(false, gameSettings)
+        val cheats = walkDirUnder(children["cheats"], "cheats")
+        if (cheats.isNotEmpty()) result["cheats"] = Pair(false, cheats)
+        val patches = walkDirUnder(children["patches"], "patches")
+        if (patches.isNotEmpty()) result["patches"] = Pair(false, patches)
+        val memcards = walkDirUnder(children["memcards"], "memcards")
+        if (memcards.isNotEmpty()) result["memcards"] = Pair(false, memcards)
+      }
+    }
+    return result
+  }
+
+  @JavascriptInterface
+  fun scanEmulatorBundleSections(callbackId: String, treeUriStr: String, platform: String) {
+    ioExecutor.execute {
+      try {
+        val treeUri = Uri.parse(treeUriStr)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val (baseDocId, baseSubPath) = resolveEmulatorBundleBase(treeUri, rootDocId, platform)
+        val grouped = collectBundleSectionEntries(treeUri, baseDocId, platform)
+        val arr = JSONArray()
+        for ((secId, pair) in grouped) {
+          val (usesMerge, files) = pair
+          var totalBytes = 0L
+          for (f in files) totalBytes += f.size
+          arr.put(JSONObject().apply {
+            put("id", secId)
+            put("file_count", files.size)
+            put("size_bytes", totalBytes)
+            put("uses_portable_merge", usesMerge)
+          })
+        }
+        val res = JSONObject().apply {
+          put("ok", true)
+          put("base_subpath", baseSubPath)
+          put("sections", arr)
+        }
+        activity.deliverJsCallback(callbackId, res.toString())
+      } catch (e: Exception) {
+        deliverError(callbackId, e)
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun exportEmulatorBundleSectionsToCache(
+    callbackId: String,
+    treeUriStr: String,
+    platform: String,
+    sectionsJson: String,
+    destAbsDir: String
+  ) {
+    ioExecutor.execute {
+      try {
+        val wanted = parseStringList(sectionsJson).map { it.lowercase(Locale.US) }.toSet()
+        val treeUri = Uri.parse(treeUriStr)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val (baseDocId, baseSubPath) = resolveEmulatorBundleBase(treeUri, rootDocId, platform)
+        val grouped = collectBundleSectionEntries(treeUri, baseDocId, platform)
+        val destRoot = File(destAbsDir)
+        if (destRoot.exists()) destRoot.deleteRecursively()
+        destRoot.mkdirs()
+
+        val toCopy = mutableListOf<WalkedDocFile>()
+        for ((secId, pair) in grouped) {
+          if (wanted.isEmpty() || wanted.contains(secId.lowercase(Locale.US))) {
+            toCopy.addAll(pair.second)
+          }
+        }
+        val buf = ByteArray(262144)
+        var copied = 0
+        var lastNotifyMs = 0L
+        val total = toCopy.size
+        for (f in toCopy) {
+          copySafDocToLocalFile(treeUri, f.docId, File(destRoot, f.relPath), buf)
+          copied += 1
+          val now = System.currentTimeMillis()
+          if (copied == 1 || copied == total || now - lastNotifyMs >= 90L) {
+            lastNotifyMs = now
+            activity.deliverJsProgress(callbackId, copied, total.coerceAtLeast(1), f.relPath)
+          }
+        }
+        val res = JSONObject().apply {
+          put("ok", true)
+          put("base_subpath", baseSubPath)
+          put("files_copied", copied)
+        }
+        activity.deliverJsCallback(callbackId, res.toString())
+      } catch (e: Exception) {
+        deliverError(callbackId, e)
+      }
+    }
   }
 
   private fun parseStringList(json: String): List<String> {
@@ -1882,7 +2635,7 @@ class ModUpdateWorker(
       val conn = (URL(catalogUrl).openConnection() as HttpURLConnection).apply {
         connectTimeout = 15000
         readTimeout = 20000
-        setRequestProperty("User-Agent", "UnburgerModUpdater/0.1")
+        setRequestProperty("User-Agent", "UnburgerModUpdater/0.4")
         val etag = prefs.getString(KEY_ETAG, null)
         if (!etag.isNullOrBlank()) {
           setRequestProperty("If-None-Match", etag)
@@ -1948,7 +2701,7 @@ class ModUpdateWorker(
     try {
       SQLiteDatabase.openDatabase(dbPath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
         db.rawQuery(
-          "SELECT game_id, installed_tag, ignored_tag FROM installations WHERE status = 'installed'",
+          "SELECT game_id, installed_tag, ignored_update_tag FROM installations WHERE status = 'installed'",
           null
         ).use { c ->
           while (c.moveToNext()) {

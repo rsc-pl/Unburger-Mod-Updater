@@ -366,20 +366,38 @@ pub async fn pull_zip_from_peer_with_progress(
     let mut last_emit = Instant::now();
     on_progress(0, expected_len);
 
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| CoreError::Sync(format!("Stream error from {}: {e}", peer.name)))?
-    {
-        out.write_all(&chunk).await?;
-        hasher.update(&chunk);
-        total_bytes = total_bytes.saturating_add(chunk.len() as u64);
-        if last_emit.elapsed() >= Duration::from_millis(90) {
-            last_emit = Instant::now();
-            on_progress(total_bytes, expected_len.max(total_bytes));
+    loop {
+        let next = resp.chunk().await;
+        match next {
+            Ok(Some(chunk)) => {
+                if let Err(e) = out.write_all(&chunk).await {
+                    drop(out);
+                    let _ = tokio::fs::remove_file(dest_zip).await;
+                    return Err(e.into());
+                }
+                hasher.update(&chunk);
+                total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+                if last_emit.elapsed() >= Duration::from_millis(90) {
+                    last_emit = Instant::now();
+                    on_progress(total_bytes, expected_len.max(total_bytes));
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                drop(out);
+                let _ = tokio::fs::remove_file(dest_zip).await;
+                return Err(CoreError::Sync(format!(
+                    "Stream error from {}: {e}",
+                    peer.name
+                )));
+            }
         }
     }
-    out.flush().await?;
+    if let Err(e) = out.flush().await {
+        drop(out);
+        let _ = tokio::fs::remove_file(dest_zip).await;
+        return Err(e.into());
+    }
     on_progress(total_bytes, expected_len.max(total_bytes));
 
     let actual_sha = hex::encode(hasher.finalize());

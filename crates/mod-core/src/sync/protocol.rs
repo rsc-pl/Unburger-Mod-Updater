@@ -19,9 +19,46 @@ pub const SETTING_SAVE_HASH_CACHE: &str = "sync_save_hash_cache_json";
 pub const SETTING_BACKUP_MAX_SAVES: &str = "sync_backup_max_saves";
 pub const SETTING_BACKUP_MAX_MODS: &str = "sync_backup_max_mods";
 pub const SETTING_BATCH_IGNORED_IDS: &str = "sync_batch_ignored_ids_json";
+pub const SETTING_EMU_ROOTS: &str = "sync_emulator_roots_json";
 
 pub const DEFAULT_BACKUP_MAX_SAVES: usize = 5;
 pub const DEFAULT_BACKUP_MAX_MODS: usize = 2;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncPlatform {
+    #[default]
+    Switch,
+    Retroarch,
+    Ppsspp,
+    Ps2,
+}
+
+impl SyncPlatform {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Switch => "switch",
+            Self::Retroarch => "retroarch",
+            Self::Ppsspp => "ppsspp",
+            Self::Ps2 => "ps2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncItemStorage {
+    #[default]
+    Directory,
+    SingleFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmulatorSyncRoot {
+    pub platform: SyncPlatform,
+    pub label: String,
+    pub path: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +116,15 @@ pub struct SyncItem {
     /// Whether this mod is currently parked in the disabled-mods folder.
     #[serde(default)]
     pub disabled: bool,
+    /// Target emulator platform (`switch` by default for backward compatibility).
+    #[serde(default)]
+    pub platform: SyncPlatform,
+    /// Whether this item represents a directory tree or a single file (e.g. `.srm`, `.ps2`).
+    #[serde(default)]
+    pub storage: SyncItemStorage,
+    /// True for shared memory cards that hold saves for multiple games (e.g. `Mcd001.ps2`).
+    #[serde(default)]
+    pub is_shared_memcard: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +161,12 @@ pub struct SyncItemComparison {
     pub game_name: String,
     pub mod_name: Option<String>,
     pub kind: SyncKind,
+    #[serde(default)]
+    pub platform: SyncPlatform,
+    #[serde(default)]
+    pub storage: SyncItemStorage,
+    #[serde(default)]
+    pub is_shared_memcard: bool,
     pub status: SyncCompareStatus,
     pub local: Option<SyncItem>,
     pub remote: Option<SyncItem>,
@@ -192,6 +244,10 @@ pub struct SyncTransferResult {
     pub backup_path: Option<String>,
     pub target_path: Option<String>,
     pub staged_dir: Option<String>,
+    #[serde(default)]
+    pub staged_file: Option<String>,
+    #[serde(default)]
+    pub is_single_file: bool,
     pub target_source_root: Option<String>,
     pub rel_target_subpath: Option<String>,
     pub files_written: usize,
@@ -320,4 +376,19 @@ pub fn load_batch_ignored_ids(store: &StateStore) -> Result<Vec<String>> {
 pub fn save_batch_ignored_ids(store: &StateStore, ids: &[String]) -> Result<()> {
     let encoded = serde_json::to_string(ids)?;
     store.set_setting(SETTING_BATCH_IGNORED_IDS, &encoded)
+}
+
+pub fn load_emulator_roots(store: &StateStore) -> Result<Vec<EmulatorSyncRoot>> {
+    let Some(raw) = store.get_setting(SETTING_EMU_ROOTS)? else {
+        return Ok(Vec::new());
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(serde_json::from_str::<Vec<EmulatorSyncRoot>>(&raw).unwrap_or_default())
+}
+
+pub fn save_emulator_roots(store: &StateStore, roots: &[EmulatorSyncRoot]) -> Result<()> {
+    let encoded = serde_json::to_string(roots)?;
+    store.set_setting(SETTING_EMU_ROOTS, &encoded)
 }

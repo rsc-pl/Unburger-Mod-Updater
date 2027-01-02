@@ -77,7 +77,7 @@ Unburger Mod Updater keeps your English localization fix mods in one place so yo
 - **Verified downloads:** supports HTTP Range resume and checks SHA-256 checksums before unpacking (`zip`, `7z`, `tar.zst` with path traversal checks).
 - **Local install tracking:** stores installed versions and file lists in SQLite so updates clean up old files and interrupted installs can roll back from backup.
 - **Update alerts and self-updater:** checks for mod and launcher updates on startup, plus background checks on Android via WorkManager.
-- **LAN Save & Mod Sync (Switch / Switch 2):** transfers saves and mods directly over your local network between PC and Android with UDP discovery, 6-digit PIN pairing, fixed port `39445` (configurable in Settings), offline TitleID name resolution, SHA-256 verification, overwrite warnings, live transfer progress, batch sync exclusions, one-click ZIP save export/import, mod enable/disable/delete controls, and configurable backup retention with one-click restore. Both devices need to have the **LAN Sync** tab open for discovery and transfers to work.
+- **LAN Save, Mod & Config Sync:** transfers saves, mods/textures, and portable emulator configuration bundles directly over your local network between PC and Android with dedicated tabs per configured emulator (**Switch / Switch 2**, **RetroArch**, **PPSSPP**, and **PS2 PCSX2 / ARMSX2 / NetherSX2**). Includes UDP discovery, 6-digit PIN pairing, fixed port `39445` (configurable in Settings), offline Switch TitleDB and PSP `PARAM.SFO` name resolution, SHA-256 verification, overwrite warnings, live transfer progress, batch sync exclusions, one-click ZIP save export/import, Switch mod enable/disable/delete controls, selective portable config backup bundles (merging user settings without breaking target device paths or drivers), and configurable backup retention with one-click restore. Both devices need to have the **LAN Sync** tab open for discovery and transfers to work.
 - **Interface:** English and Polish UI, dark and light themes, release notes with Markdown rendering, platform filters, and landscape-friendly dialogs for handheld screens.
 
 ## Android permissions
@@ -86,7 +86,7 @@ The Android build asks for permissions up front and explains what each one is fo
 
 - **All files access (`MANAGE_EXTERNAL_STORAGE`):** lets the app read and write ROMs, disc images, backups, and PC game folders directly on internal storage and SD cards without slow cache copies.
 - **Notifications (`POST_NOTIFICATIONS`):** used for background checks (every 12 hours when online) when a newer release comes out for an installed mod.
-- **Storage Access Framework (optional):** Android blocks direct access to `/Android/data/` even with all-files access, so Switch emulator folders (Eden, Citron, Sudachi) are linked once through the system folder picker.
+- **Storage Access Framework (optional):** Android blocks direct access to `/Android/data/` even with all-files access, so scoped app folders (Eden, Citron, Sudachi, RetroArch, and DroidDeck) are linked once through the system folder picker.
 
 ## Repository layout
 

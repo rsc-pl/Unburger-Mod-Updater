@@ -238,6 +238,46 @@ export interface SavedLocation {
 
 export type SyncKind = "save" | "mod";
 
+export type SyncPlatform = "switch" | "retroarch" | "ppsspp" | "ps2";
+
+export type SyncItemStorage = "directory" | "single_file";
+
+export interface EmulatorSyncRoot {
+  platform: SyncPlatform;
+  label: string;
+  path: string;
+}
+
+export interface BundleSectionSummary {
+  id: string;
+  file_count: number;
+  size_bytes: number;
+  uses_portable_merge: boolean;
+}
+
+export interface EmulatorBackupBundleManifest {
+  schema_version: number;
+  platform: SyncPlatform;
+  created_at: string;
+  source_device: string;
+  sections: BundleSectionSummary[];
+}
+
+export interface SavedBundleInfo {
+  zip_path: string;
+  file_name: string;
+  size_bytes: number;
+  manifest: EmulatorBackupBundleManifest;
+}
+
+export interface BundleRestoreResult {
+  platform: SyncPlatform;
+  restored_sections: string[];
+  files_written: number;
+  merged_configs: number;
+  backup_zip?: string | null;
+}
+
 export type SyncCompareStatus =
   | "in_sync"
   | "local_newer"
@@ -262,6 +302,9 @@ export interface SyncItem {
   local_path?: string | null;
   profile_id?: string | null;
   disabled?: boolean;
+  platform?: SyncPlatform;
+  storage?: SyncItemStorage;
+  is_shared_memcard?: boolean;
 }
 
 export interface SwitchProfileInfo {
@@ -284,6 +327,9 @@ export interface SyncItemComparison {
   game_name: string;
   mod_name?: string | null;
   kind: SyncKind;
+  platform?: SyncPlatform;
+  storage?: SyncItemStorage;
+  is_shared_memcard?: boolean;
   status: SyncCompareStatus;
   local?: SyncItem | null;
   remote?: SyncItem | null;
@@ -331,6 +377,8 @@ export interface SyncTransferResult {
   backup_path?: string | null;
   target_path?: string | null;
   staged_dir?: string | null;
+  staged_file?: string | null;
+  is_single_file?: boolean;
   target_source_root?: string | null;
   rel_target_subpath?: string | null;
   files_written: number;
@@ -367,6 +415,7 @@ export interface SyncStatusPayload {
   backup_max_saves: number;
   backup_max_mods: number;
   batch_ignored_ids: string[];
+  emulator_roots: EmulatorSyncRoot[];
 }
 
 export interface SyncPruneResult {
